@@ -1,0 +1,48 @@
+# Core Dependencies
+python-dotenv==1.0.0
+pydantic==2.5.3
+pydantic-settings==2.1.0
+
+# Document Processing
+unstructured==0.11.6
+unstructured-inference==0.7.19
+pdf2image==1.16.3
+pdfminer.six==20221105
+opencv-python==4.8.1.78
+python-magic==0.4.27  # For file type detection (macOS)
+python-docx==1.1.0
+pypdf==3.17.4
+pandas==2.1.4
+openpyxl==3.1.2
+tabulate==0.9.0
+pillow==10.1.0
+
+# Arabic Text Processing
+arabic-reshaper==3.0.0
+python-bidi==0.4.2
+camel-tools==1.5.2
+
+# Embeddings & Vector Store
+sentence-transformers==2.2.2
+chromadb==0.4.22
+faiss-cpu==1.7.4
+
+# LLM Integration
+google-generativeai==0.3.2
+
+# Utilities
+langchain==0.1.0
+langchain-community==0.0.10
+tiktoken==0.5.2
+numpy==1.26.3
+tqdm==4.66.1
+
+# Web & API (optional)
+fastapi==0.108.0
+uvicorn==0.25.0
+
+# Development
+pytest==7.4.3
+pytest-asyncio==0.21.1
+black==23.12.1
+ruff==0.1.9
