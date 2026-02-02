@@ -10,11 +10,10 @@ from dataclasses import dataclass
 from datetime import datetime
 
 # Document parsing
-from unstructured.partition.auto import partition
-from unstructured.partition.pdf import partition_pdf
-from unstructured.partition.docx import partition_docx
-from unstructured.partition.text import partition_text
+import pypdf
+from docx import Document as DocxDocument
 import pandas as pd
+from unstructured.partition.auto import partition
 
 logger = logging.getLogger(__name__)
 
@@ -111,28 +110,82 @@ class DocumentLoader:
     
     def _load_pdf(self, path: Path) -> List[Document]:
         """Load and parse PDF documents."""
-        elements = partition_pdf(
-            filename=str(path),
-            strategy="auto",  # Uses layout detection
-            infer_table_structure=True,
-            languages=["eng", "ara"]  # English and Arabic
-        )
+        documents = []
         
-        return self._elements_to_documents(elements, path)
+        with open(path, 'rb') as file:
+            pdf_reader = pypdf.PdfReader(file)
+            
+            for page_num, page in enumerate(pdf_reader.pages, start=1):
+                text = page.extract_text()
+                if text.strip():
+                    doc = Document(
+                        content=text,
+                        metadata={
+                            'file_name': path.name,
+                            'file_path': str(path),
+                            'file_type': 'pdf',
+                            'created_at': datetime.now().isoformat()
+                        },
+                        doc_id=f"{path.stem}_page_{page_num}",
+                        source=str(path),
+                        page_number=page_num,
+                        element_type='text'
+                    )
+                    documents.append(doc)
+        
+        return documents
     
     def _load_docx(self, path: Path) -> List[Document]:
         """Load and parse DOCX documents."""
-        elements = partition_docx(
-            filename=str(path),
-            infer_table_structure=True
-        )
+        doc = DocxDocument(path)
         
-        return self._elements_to_documents(elements, path)
+        # Extract all paragraphs
+        text_content = []
+        for para in doc.paragraphs:
+            if para.text.strip():
+                text_content.append(para.text)
+        
+        # Extract table content
+        for table in doc.tables:
+            table_text = []
+            for row in table.rows:
+                row_text = [cell.text.strip() for cell in row.cells]
+                table_text.append(' | '.join(row_text))
+            text_content.append('\nTable:\n' + '\n'.join(table_text))
+        
+        full_text = '\n'.join(text_content)
+        
+        return [Document(
+            content=full_text,
+            metadata={
+                'file_name': path.name,
+                'file_path': str(path),
+                'file_type': 'docx',
+                'created_at': datetime.now().isoformat()
+            },
+            doc_id=path.stem,
+            source=str(path),
+            element_type='document'
+        )]
     
     def _load_text(self, path: Path) -> List[Document]:
+
         """Load plain text files."""
-        elements = partition_text(filename=str(path))
-        return self._elements_to_documents(elements, path)
+        with open(path, 'r', encoding='utf-8') as file:
+            content = file.read()
+        
+        return [Document(
+            content=content,
+            metadata={
+                'file_name': path.name,
+                'file_path': str(path),
+                'file_type': 'txt',
+                'created_at': datetime.now().isoformat()
+            },
+            doc_id=path.stem,
+            source=str(path),
+            element_type='text'
+        )]
     
     def _load_table(self, path: Path) -> List[Document]:
         """Load tabular data (CSV, Excel)."""

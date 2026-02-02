@@ -5,6 +5,10 @@ Creates sample documents and runs a simple query.
 import os
 import sys
 from pathlib import Path
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
 
 # Ensure we can import from src
 sys.path.insert(0, str(Path(__file__).parent))

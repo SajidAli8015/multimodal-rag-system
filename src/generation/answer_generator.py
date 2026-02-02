@@ -58,7 +58,7 @@ Important: Do not make up information. Only use what's in the context.""",
     def __init__(
         self, 
         api_key: str = None,
-        model_name: str = "gemini-1.5-flash",
+        model_name: str = "models/gemini-2.5-flash",
         max_output_tokens: int = None,
         temperature: float = None
     ):

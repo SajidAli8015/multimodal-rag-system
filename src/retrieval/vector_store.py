@@ -89,15 +89,23 @@ class ChromaDBStore(VectorStore):
         # Prepare data for ChromaDB
         ids = [chunk.chunk_id for chunk in chunks]
         documents = [chunk.text for chunk in chunks]
-        metadatas = [
-            {
+        
+        # Filter out None values from metadata (ChromaDB doesn't accept None)
+        metadatas = []
+        for chunk in chunks:
+            metadata = {
                 **chunk.metadata,
                 "doc_id": chunk.doc_id,
-                "start_char": chunk.start_char,
-                "end_char": chunk.end_char
+                "start_char": str(chunk.start_char),
+                "end_char": str(chunk.end_char)
             }
-            for chunk in chunks
-        ]
+            # Remove None values and convert all values to str, int, float, or bool
+            clean_metadata = {
+                k: v for k, v in metadata.items() 
+                if v is not None and isinstance(v, (str, int, float, bool))
+            }
+            metadatas.append(clean_metadata)
+        
         embeddings_list = embeddings.tolist()
         
         # Add to collection
@@ -339,7 +347,9 @@ def create_vector_store(store_type: str = None, **kwargs) -> VectorStore:
     store_type = store_type or settings.vector_store_type
     
     if store_type == "chromadb":
-        return ChromaDBStore(**kwargs)
+        # ChromaDB doesn't need dimension parameter - remove it if present
+        chroma_kwargs = {k: v for k, v in kwargs.items() if k != 'dimension'}
+        return ChromaDBStore(**chroma_kwargs)
     elif store_type == "faiss":
         return FAISSStore(**kwargs)
     else:
