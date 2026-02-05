@@ -33,8 +33,12 @@ class Settings(BaseSettings):
     )
     
     # Chunking
-    chunk_size: int = Field(default=512, env="CHUNK_SIZE")
-    chunk_overlap: int = Field(default=50, env="CHUNK_OVERLAP")
+    chunk_size: int = Field(default=1500, env="CHUNK_SIZE")  # Increased for better context
+    chunk_overlap: int = Field(default=250, env="CHUNK_OVERLAP")  # Increased for continuity
+    chunking_strategy: str = Field(
+        default="structural",  # Options: fixed_size, structural, recursive, legal
+        env="CHUNKING_STRATEGY"
+    )
     
     # Retrieval
     top_k_results: int = Field(default=5, env="TOP_K_RESULTS")
