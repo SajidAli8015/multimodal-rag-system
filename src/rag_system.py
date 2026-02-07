@@ -7,8 +7,11 @@ from typing import List, Dict, Any, Optional
 from pathlib import Path
 
 from config import settings
-from src.ingestion import DocumentLoader, Document
-from src.preprocessing import TextNormalizer, TextChunker, TextChunk
+# Use Docling-based document loader for better parsing
+from src.ingestion.document_loader_docling import DocumentLoader, Document
+from src.preprocessing import TextNormalizer, TextChunk
+from src.preprocessing.text_processor import TextChunker as LegacyChunker
+from src.preprocessing.chunking_strategies import ChunkerFactory, ChunkingStrategy
 from src.embeddings import EmbeddingGenerator, MultilingualEmbedder
 from src.retrieval import create_vector_store, SemanticRetriever, HybridRetriever
 from src.generation import AnswerGenerator, GeneratedAnswer, CitationFormatter
@@ -28,7 +31,8 @@ class MultilingualRAG:
         vector_store_type: str = None,
         embedding_model: str = None,
         use_hybrid_search: bool = True,
-        api_key: str = None
+        api_key: str = None,
+        chunking_strategy: str = None
     ):
         """
         Initialize the RAG system.
@@ -38,6 +42,7 @@ class MultilingualRAG:
             embedding_model: Name of the embedding model
             use_hybrid_search: Whether to use hybrid retrieval
             api_key: Gemini API key
+            chunking_strategy: Chunking strategy to use (fixed_size, structural, recursive, legal)
         """
         # Setup logging
         setup_logging(settings.log_level, settings.log_file)
@@ -46,11 +51,18 @@ class MultilingualRAG:
         # Initialize components
         self.document_loader = DocumentLoader()
         self.text_normalizer = TextNormalizer()
-        self.text_chunker = TextChunker()
         
-        # Embeddings
+        # Chunking strategy
+        self.chunking_strategy = chunking_strategy or settings.chunking_strategy
+        logger.info(f"Using chunking strategy: {self.chunking_strategy}")
+        self.text_chunker = ChunkerFactory.create(
+            strategy=ChunkingStrategy(self.chunking_strategy),
+            chunk_size=settings.chunk_size,
+            chunk_overlap=settings.chunk_overlap
+        )
+        
+        # Embeddings - single instance to avoid loading model twice
         self.embedding_generator = EmbeddingGenerator(model_name=embedding_model)
-        self.multilingual_embedder = MultilingualEmbedder()
         
         # Vector store
         self.vector_store = create_vector_store(
@@ -132,6 +144,20 @@ class MultilingualRAG:
     
     def _process_document(self, document: Document) -> List[TextChunk]:
         """Process a document: normalize, chunk, embed, and index."""
+        # Check for duplicate document
+        existing_ids = set()
+        if hasattr(self.vector_store, 'collection'):
+            try:
+                existing_data = self.vector_store.collection.get()
+                if existing_data and 'metadatas' in existing_data:
+                    existing_ids = {meta.get('doc_id') for meta in existing_data['metadatas'] if meta.get('doc_id')}
+            except:
+                pass  # Vector store might be empty
+        
+        if document.doc_id in existing_ids:
+            logger.info(f"Skipping duplicate document: {document.doc_id}")
+            return []
+        
         # Normalize text
         normalized_text = self.text_normalizer.normalize(
             document.content,

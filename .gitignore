@@ -66,3 +66,7 @@ chroma.sqlite3
 # FAISS indices
 *.faiss
 *.index
+
+## cache
+.hf_cache/
+

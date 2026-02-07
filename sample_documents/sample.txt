@@ -1,0 +1,28 @@
+Sample Document for RAG Testing
+
+Introduction
+This is a sample document to test the multilingual RAG system.
+
+Section 1: Artificial Intelligence
+Artificial Intelligence (AI) refers to computer systems that can perform tasks 
+that typically require human intelligence. AI can be categorized into:
+- Narrow AI: Designed for specific tasks
+- General AI: Can perform any intellectual task
+
+Section 2: Benefits of AI
+The benefits of AI include:
+1. Increased efficiency
+2. Improved decision accuracy
+3. Automation of repetitive tasks
+
+Arabic Content Test
+المقدمة
+هذا مستند اختبار للتحقق من دعم اللغة العربية في نظام RAG.
+
+فوائد الذكاء الاصطناعي:
+- زيادة الكفاءة
+- تحسين دقة القرارات
+- أتمتة المهام المتكررة
+
+Conclusion
+This document demonstrates multilingual content processing.
