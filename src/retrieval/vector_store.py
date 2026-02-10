@@ -74,10 +74,19 @@ class ChromaDBStore(VectorStore):
         )
         
         # Get or create collection
+        # self.collection = self.client.get_or_create_collection(
+        #     name=collection_name,
+        #     metadata={"description": "Multilingual RAG embeddings"}
+        # )
+
         self.collection = self.client.get_or_create_collection(
             name=collection_name,
-            metadata={"description": "Multilingual RAG embeddings"}
-        )
+            metadata={
+                "description": "Multilingual RAG embeddings",
+                "hnsw:space": "cosine"
+    }
+)
+
         
         logger.info(f"ChromaDB collection '{collection_name}' ready")
     

@@ -70,7 +70,6 @@ def run_servers():
             return
         
         print("   ✅ Frontend started")
-        
         print("\n" + "=" * 60)
         print("✅ Both servers started successfully!")
         print("\n📍 Access Points:")

@@ -1,7 +1,8 @@
 # Core Dependencies
-python-dotenv==1.0.0
-pydantic==2.5.3
-pydantic-settings==2.1.0
+python-dotenv==1.2.1
+pydantic==2.7.4
+pydantic-settings==2.12.0
+
 
 # Document Processing
 # Using Docling for unified document parsing (supports PDF, DOCX, PPTX, HTML, images, tables)
@@ -46,7 +47,7 @@ tqdm==4.66.1
 # Web & API
 fastapi==0.108.0
 uvicorn[standard]==0.25.0
-python-multipart==0.0.6  # For file uploads
+python-multipart>=0.0.9  # For file uploads
 
 # Frontend
 gradio==4.44.0
@@ -55,4 +56,5 @@ gradio==4.44.0
 pytest==7.4.3
 pytest-asyncio==0.21.1
 black==23.12.1
-ruff==0.1.9
+ruff>=0.2.2
+
