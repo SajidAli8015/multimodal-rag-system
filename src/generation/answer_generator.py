@@ -158,14 +158,18 @@ Important: Do not make up information. Only use what's in the context.""",
         if language == "ar":
             prompt = f"""{system_prompt}
 
+مهم جداً: يجب أن تكون الإجابة باللغة العربية فقط.
+
 السياق:
 {context}
 
 السؤال: {query}
 
-الإجابة:"""
+الإجابة (بالعربية):"""
         else:
             prompt = f"""{system_prompt}
+
+IMPORTANT: Your answer must be in {language.upper()} language.
 
 Context:
 {context}
@@ -185,17 +189,20 @@ Answer:"""
         sources = []
         
         for idx, (chunk, score) in enumerate(chunks, 1):
+            metadata = chunk.metadata or {}
             source = {
                 "id": idx,
-                "text": chunk.text[:200] + "..." if len(chunk.text) > 200 else chunk.text,
+                "text": chunk.text[:300] + "..." if len(chunk.text) > 300 else chunk.text,
                 "score": float(score),
-                "doc_id": chunk.doc_id
+                "doc_id": chunk.doc_id,
+                "source_file": metadata.get("file_name", metadata.get("source", "Unknown")),
+                "page": metadata.get("page_number", metadata.get("page")),
+                "chunk_index": chunk.chunk_index,
+                "language": metadata.get("language", "unknown")
             }
             
             if include_metadata:
-                source["metadata"] = chunk.metadata
-                source["source_file"] = chunk.metadata.get("file_name", "Unknown")
-                source["page"] = chunk.metadata.get("page_number")
+                source["metadata"] = metadata
             
             sources.append(source)
         
@@ -253,17 +260,20 @@ class CitationFormatter:
         # Add sources if available
         if answer.sources:
             if answer.language == "ar":
-                output.append("المصادر:")
+                output.append("📚 المصادر:")
             else:
-                output.append("Sources:")
+                output.append("📚 Sources:")
             
             for source in answer.sources:
-                source_text = f"[{source['id']}] {source.get('source_file', 'Unknown')}"
+                # Build source header
+                source_text = f"[{source['id']}] 📄 {source.get('source_file', 'Unknown')}"
                 if source.get('page'):
-                    source_text += f" (Page {source['page']})"
-                source_text += f" - Relevance: {source['score']:.2f}"
+                    source_text += f" | Page {source['page']}"
+                if source.get('chunk_index') is not None:
+                    source_text += f" | Chunk {source['chunk_index']}"
+                source_text += f" | Relevance: {source['score']:.1%}"
                 output.append(source_text)
-                output.append(f"   {source['text']}")
+                output.append(f"   📝 {source['text']}")
                 output.append("")
         
         return "\n".join(output)

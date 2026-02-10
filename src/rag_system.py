@@ -172,7 +172,8 @@ class MultilingualRAG:
                 **document.metadata,
                 "source": document.source,
                 "language": document.language,
-                "element_type": document.element_type
+                "element_type": document.element_type,
+                "chunking_strategy": self.chunking_strategy
             }
         )
         
@@ -212,9 +213,17 @@ class MultilingualRAG:
         """
         logger.info(f"Processing query: {question}")
         
+        # Normalize language parameter
+        if language == "Auto":
+            language = None
+        
         # Auto-detect language if not specified
         if language is None:
             language = self._detect_query_language(question)
+        
+        # Map full names to codes
+        language_map = {"English": "en", "Arabic": "ar"}
+        language = language_map.get(language, language)
         
         # Retrieve relevant chunks
         retrieved_chunks = self.retriever.retrieve(
