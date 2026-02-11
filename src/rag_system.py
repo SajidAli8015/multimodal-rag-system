@@ -158,15 +158,14 @@ class MultilingualRAG:
             logger.info(f"Skipping duplicate document: {document.doc_id}")
             return []
         
-        # Normalize text
-        normalized_text = self.text_normalizer.normalize(
-            document.content,
-            language=document.language
-        )
+        # For multilingual embeddings (E5), we should NOT heavily normalize text
+        # as it breaks semantic matching. Only light cleaning.
+        # Remove excessive whitespace but keep original text structure
+        cleaned_text = ' '.join(document.content.split())
         
         # Chunk text
         chunks = self.text_chunker.chunk_text(
-            text=normalized_text,
+            text=cleaned_text,
             doc_id=document.doc_id,
             metadata={
                 **document.metadata,

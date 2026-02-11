@@ -76,12 +76,19 @@ class SemanticRetriever:
             filter_dict=filters
         )
         
+        # Log retrieval results for debugging
+        logger.info(f"Vector search returned {len(results)} results before filtering")
+        if results:
+            logger.info(f"Top score: {results[0][1]:.4f}, Threshold: {self.similarity_threshold:.4f}")
+        
         # Filter by similarity threshold
         results = [
             (chunk, score) 
             for chunk, score in results 
             if score >= self.similarity_threshold
         ]
+        
+        logger.info(f"After threshold filtering: {len(results)} results remaining")
         
         # Rerank if enabled
         if self.enable_reranking and len(results) > 0:

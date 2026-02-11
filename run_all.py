@@ -24,10 +24,6 @@ def run_servers():
         backend_cmd = [sys.executable, str(PROJECT_ROOT / "run_backend.py")]
         backend_process = subprocess.Popen(
             backend_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
             env=os.environ.copy()
         )
         processes.append(("Backend", backend_process))
@@ -38,9 +34,7 @@ def run_servers():
         
         # Check if backend is still running
         if backend_process.poll() is not None:
-            output, _ = backend_process.communicate()
-            print(f"\n❌ Backend failed to start:")
-            print(output)
+            print(f"\n❌ Backend failed to start (exit code: {backend_process.returncode})")
             return
         
         print("   ✅ Backend started")
@@ -50,23 +44,17 @@ def run_servers():
         frontend_cmd = [sys.executable, str(PROJECT_ROOT / "run_frontend.py")]
         frontend_process = subprocess.Popen(
             frontend_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
             env=os.environ.copy()
         )
         processes.append(("Frontend", frontend_process))
         
         # Wait for frontend to start
         print("   Waiting for frontend to initialize...")
-        time.sleep(5)
+        time.sleep(8)
         
         # Check if frontend is still running
         if frontend_process.poll() is not None:
-            output, _ = frontend_process.communicate()
-            print(f"\n❌ Frontend failed to start:")
-            print(output)
+            print(f"\n❌ Frontend failed to start (exit code: {frontend_process.returncode})")
             return
         
         print("   ✅ Frontend started")
@@ -85,10 +73,7 @@ def run_servers():
                 retcode = process.poll()
                 if retcode is not None:
                     # Process exited
-                    output, _ = process.communicate()
-                    print(f"\n⚠️ {name} process exited with code {retcode}")
-                    if output:
-                        print(f"Last output:\n{output[-500:]}")  # Last 500 chars
+                    print(f"\n⚠️ {name} process exited unexpectedly with code {retcode}")
                     return
             time.sleep(2)
             

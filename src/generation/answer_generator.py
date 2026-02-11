@@ -38,9 +38,18 @@ class AnswerGenerator:
 Your role:
 1. Answer the user's question using ONLY the information from the provided context.
 2. If the context doesn't contain relevant information, clearly state that you don't have enough information.
-3. Always cite your sources by referencing [Source 1], [Source 2], etc.
-4. Be concise and accurate.
-5. Maintain a professional and helpful tone.
+3. ALWAYS cite your sources using [Source 1], [Source 2], etc. IMMEDIATELY after making a claim.
+4. Cite sources inline, not just at the end. Every major fact should have a citation.
+5. Be concise and accurate.
+6. Maintain a professional and helpful tone.
+
+IMPORTANT - Document Discovery Queries:
+If the user asks for "PDFs", "documents", "files" that contain certain information (e.g., "Give me PDFs about AI", "Which documents discuss X?"), your response should:
+- List the relevant document names/files from the sources
+- Briefly mention what information they contain
+- Format: "The following documents contain information about [topic]: 1. [filename] - [brief description], 2. [filename] - [brief description]"
+
+Example: "The capital of France is Paris [Source 1]. It has a population of over 2 million [Source 2]."
 
 Important: Do not make up information. Only use what's in the context.""",
         
@@ -48,9 +57,18 @@ Important: Do not make up information. Only use what's in the context.""",
 دورك:
 1. أجب على سؤال المستخدم باستخدام المعلومات من السياق المقدم فقط.
 2. إذا لم يحتوي السياق على معلومات ذات صلة، اذكر بوضوح أنه ليس لديك معلومات كافية.
-3. استشهد دائمًا بمصادرك من خلال الإشارة إلى [المصدر 1]، [المصدر 2]، إلخ.
-4. كن موجزًا ودقيقًا.
-5. حافظ على نبرة مهنية ومفيدة.
+3. استشهد دائمًا بمصادرك من خلال الإشارة إلى [Source 1]، [Source 2]، إلخ مباشرة بعد كل معلومة.
+4. ضع الاستشهادات في النص وليس فقط في النهاية. كل معلومة مهمة يجب أن يكون لها استشهاد.
+5. كن موجزًا ودقيقًا.
+6. حافظ على نبرة مهنية ومفيدة.
+
+مهم - استعلامات اكتشاف المستندات:
+إذا سأل المستخدم عن "ملفات PDF" أو "مستندات" أو "ملفات" تحتوي على معلومات معينة، يجب أن يكون ردك:
+- اذكر أسماء المستندات/الملفات ذات الصلة من المصادر
+- اذكر بإيجاز المعلومات التي تحتويها
+- التنسيق: "المستندات التالية تحتوي على معلومات حول [الموضوع]: 1. [اسم الملف] - [وصف موجز]، 2. [اسم الملف] - [وصف موجز]"
+
+مثال: "عاصمة فرنسا هي باريس [Source 1]. يبلغ عدد سكانها أكثر من 2 مليون نسمة [Source 2]."
 
 مهم: لا تختلق معلومات. استخدم فقط ما هو موجود في السياق."""
     }
@@ -145,7 +163,17 @@ Important: Do not make up information. Only use what's in the context.""",
         context_parts = []
         
         for idx, (chunk, score) in enumerate(chunks, 1):
-            context_parts.append(f"[Source {idx}]")
+            metadata = chunk.metadata or {}
+            source_file = metadata.get("file_name", metadata.get("source", "Unknown"))
+            page = metadata.get("page_number", metadata.get("page"))
+            
+            # Create informative source label
+            source_label = f"[Source {idx}: {source_file}"
+            if page:
+                source_label += f", Page {page}"
+            source_label += "]"
+            
+            context_parts.append(source_label)
             context_parts.append(chunk.text)
             context_parts.append("")  # Empty line for separation
         
@@ -197,7 +225,7 @@ Answer:"""
                 "doc_id": chunk.doc_id,
                 "source_file": metadata.get("file_name", metadata.get("source", "Unknown")),
                 "page": metadata.get("page_number", metadata.get("page")),
-                "chunk_index": chunk.chunk_index,
+                "chunk_index": metadata.get("chunk_index", idx - 1),
                 "language": metadata.get("language", "unknown")
             }
             

@@ -30,35 +30,31 @@ class TextChunk:
 class ArabicNormalizer:
     """Handles Arabic-specific text normalization."""
     
-    # Arabic character normalization mappings
-    ARABIC_NORMALIZATIONS = {
-        'أ': 'ا', 'إ': 'ا', 'آ': 'ا', 'ٱ': 'ا',  # Alef variations
-        'ى': 'ي',  # Alef Maksura to Yeh
-        'ة': 'ه',  # Teh Marbuta to Heh
-    }
+    # MINIMAL normalization for multilingual embeddings
+    # Do NOT normalize character forms as it breaks semantic matching with E5 models
     
-    # Diacritics (Tashkeel) to remove
+    # Diacritics (Tashkeel) to remove - these are safe to remove
     ARABIC_DIACRITICS = re.compile(r'[\u064B-\u065F\u0670]')
     
     @staticmethod
     def normalize(text: str, remove_diacritics: bool = True) -> str:
         """
-        Normalize Arabic text.
+        Normalize Arabic text with MINIMAL changes for embedding models.
+        
+        Important: For multilingual embedding models (like E5), we should NOT
+        normalize character forms (أ→ا, ى→ي, etc.) as it breaks semantic matching.
+        The model is trained on original Arabic text and handles variations.
         
         Args:
             text: Input Arabic text
-            remove_diacritics: Whether to remove diacritical marks
+            remove_diacritics: Whether to remove diacritical marks (harakat)
             
         Returns:
             Normalized text
         """
-        # Remove diacritics
+        # Only remove diacritics (harakat) - they don't affect meaning significantly
         if remove_diacritics:
             text = ArabicNormalizer.ARABIC_DIACRITICS.sub('', text)
-        
-        # Normalize characters
-        for old, new in ArabicNormalizer.ARABIC_NORMALIZATIONS.items():
-            text = text.replace(old, new)
         
         # Remove extra whitespace
         text = ' '.join(text.split())
