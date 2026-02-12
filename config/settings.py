@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     )
     
     # Retrieval
+    retrieval_mode: Literal["semantic", "hybrid"] = Field(
+        default="hybrid",
+        env="RETRIEVAL_MODE"
+)
     top_k_results: int = Field(default=5, env="TOP_K_RESULTS")
     similarity_threshold: float = Field(default=0.7, env="SIMILARITY_THRESHOLD")
     

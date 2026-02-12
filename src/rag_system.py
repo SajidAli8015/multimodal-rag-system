@@ -71,16 +71,25 @@ class MultilingualRAG:
         )
         
         # Retriever
-        if use_hybrid_search:
+        if settings.retrieval_mode == "hybrid":
             self.retriever = HybridRetriever(
                 vector_store=self.vector_store,
-                embedding_generator=self.embedding_generator
-            )
+                embedding_generator=self.embedding_generator,
+                top_k=settings.top_k_results,
+                similarity_threshold=settings.similarity_threshold
+    )
         else:
             self.retriever = SemanticRetriever(
                 vector_store=self.vector_store,
-                embedding_generator=self.embedding_generator
-            )
+                embedding_generator=self.embedding_generator,
+                top_k=settings.top_k_results,
+                similarity_threshold=settings.similarity_threshold
+    )
+    
+        logger.info(f"Retrieval mode: {settings.retrieval_mode}")
+        logger.info(f"Retriever class: {type(self.retriever).__name__}")
+
+
         
         # Answer generator
         self.answer_generator = AnswerGenerator(api_key=api_key)
