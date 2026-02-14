@@ -188,18 +188,153 @@ class MultilingualRAG:
         if not chunks:
             return []
         
-        # Generate embeddings
-        chunk_texts = [chunk.text for chunk in chunks]
+        # Create and add metadata chunk
+        metadata_chunk = self._create_metadata_chunk(document, chunks)
+        
+        # Generate embeddings for content chunks + metadata chunk
+        all_chunks = chunks + [metadata_chunk]
+        chunk_texts = [chunk.text for chunk in all_chunks]
         embeddings = self.embedding_generator.encode_documents(
             chunk_texts,
             show_progress=False
         )
         
-        # Add to vector store
-        self.vector_store.add_chunks(chunks, embeddings)
+        # Add all chunks to vector store
+        self.vector_store.add_chunks(all_chunks, embeddings)
+        
+        logger.info(f"Indexed {len(chunks)} content chunks + 1 metadata chunk for {document.doc_id}")
         
         return chunks
     
+    def _create_metadata_chunk(self, document: Document, chunks: List[TextChunk]) -> TextChunk:
+        """
+        Create a special metadata chunk containing document summary and structural information.
+        This allows the system to answer questions about document structure (e.g., "how many articles are in law.pdf").
+        
+        Args:
+            document: The source document
+            chunks: List of content chunks already created
+            
+        Returns:
+            TextChunk with metadata summary
+        """
+        from src.preprocessing import TextChunk
+        
+        metadata = document.metadata
+        file_name = metadata.get('file_name', 'unknown')
+        
+        # Build comprehensive metadata summary with natural language for better semantic matching
+        summary_parts = [
+            f"DOCUMENT METADATA AND SUMMARY FOR: {file_name}",
+            f"This is a comprehensive summary and metadata for the document: {file_name}",
+            f"Document ID: {document.doc_id}",
+            f"File Type: {metadata.get('file_type', 'unknown')}",
+            "",
+            "=== DOCUMENT STATISTICS AND STRUCTURE ==="
+        ]
+        
+        # Add structural information with natural language variants for better retrieval
+        page_count = metadata.get('page_count')
+        if page_count:
+            summary_parts.append(f"Total Pages: {page_count} pages")
+            summary_parts.append(f"The document has {page_count} pages in total.")
+        
+        section_count = metadata.get('section_count')
+        if section_count:
+            summary_parts.append(f"Total Sections/Articles: {section_count}")
+            summary_parts.append(f"The document contains {section_count} sections or articles.")
+        
+        heading_count = metadata.get('heading_count')
+        if heading_count:
+            summary_parts.append(f"Total Headings: {heading_count}")
+            summary_parts.append(f"There are {heading_count} headings in this document.")
+        
+        table_count = metadata.get('table_count')
+        if table_count:
+            summary_parts.append(f"Total Tables: {table_count}")
+            summary_parts.append(f"The document includes {table_count} tables.")
+        
+        figure_count = metadata.get('figure_count')
+        if figure_count:
+            summary_parts.append(f"Total Figures/Images: {figure_count}")
+            summary_parts.append(f"There are {figure_count} figures or images in the document.")
+        
+        list_count = metadata.get('list_count')
+        if list_count:
+            summary_parts.append(f"Total Lists: {list_count}")
+            summary_parts.append(f"The document has {list_count} list items.")
+        
+        citation_count = metadata.get('citation_count')
+        if citation_count:
+            summary_parts.append(f"Total Citations: {citation_count}")
+            summary_parts.append(f"The document contains {citation_count} citations (e.g., [1], [2], [3], etc.).")
+            summary_parts.append(f"Number of citations in the paper: {citation_count}")
+            summary_parts.append(f"How many citations: {citation_count} citations found.")
+        
+        reference_count = metadata.get('reference_count')
+        if reference_count:
+            summary_parts.append(f"Total References: {reference_count}")
+            summary_parts.append(f"The document has {reference_count} references in the bibliography.")
+        
+        paragraph_count = metadata.get('paragraph_count')
+        if paragraph_count:
+            summary_parts.append(f"Total Paragraphs: {paragraph_count}")
+            summary_parts.append(f"The document contains {paragraph_count} paragraphs.")
+        
+        word_count = metadata.get('word_count')
+        if word_count:
+            summary_parts.append(f"Total Words: {word_count}")
+            summary_parts.append(f"The document has approximately {word_count} words.")
+        
+        content_length = metadata.get('content_length')
+        if content_length:
+            summary_parts.append(f"Content Length: {content_length} characters")
+        
+        # Add element type breakdown
+        element_types = metadata.get('element_types', {})
+        if element_types:
+            summary_parts.append("\n=== DOCUMENT STRUCTURE ===")
+            for elem_type, count in sorted(element_types.items(), key=lambda x: x[1], reverse=True):
+                summary_parts.append(f"  - {elem_type}: {count}")
+        
+        # Add main sections/chapters
+        main_sections = metadata.get('main_sections', [])
+        if main_sections:
+            summary_parts.append("\n=== MAIN SECTIONS/CHAPTERS ===")
+            for i, section in enumerate(main_sections, 1):
+                summary_parts.append(f"  {i}. {section}")
+        
+        # Add chunk information
+        summary_parts.append(f"\n=== INDEXING INFORMATION ===")
+        summary_parts.append(f"Total Content Chunks: {len(chunks)}")
+        
+        # Add brief content preview (first chunk preview)
+        if chunks:
+            preview = chunks[0].text[:200].strip()
+            summary_parts.append(f"\nContent Preview: {preview}...")
+        
+        metadata_text = "\n".join(summary_parts)
+        
+        # Create metadata chunk
+        metadata_chunk = TextChunk(
+            text=metadata_text,
+            chunk_id=f"{document.doc_id}_METADATA",
+            doc_id=document.doc_id,
+            start_char=0,
+            end_char=len(metadata_text),
+            metadata={
+                **metadata,
+                "source": document.source,
+                "language": document.language,
+                "element_type": "document_metadata",
+                "chunking_strategy": "metadata",
+                "is_metadata_chunk": True,
+                "chunk_index": -1  # Special index for metadata
+            }
+        )
+        
+        return metadata_chunk
+
     def query(
         self,
         question: str,

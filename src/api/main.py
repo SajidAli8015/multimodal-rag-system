@@ -117,11 +117,15 @@ async def upload_document(
                 detail=f"Unsupported file format: {file_ext}. Supported: {', '.join(supported_formats)}",
             )
         
-        # Save uploaded file temporarily
-        with tempfile.NamedTemporaryFile(delete=False, suffix=file_ext) as tmp_file:
+        # Save uploaded file temporarily with original filename preserved
+        import tempfile
+        import shutil
+        temp_dir = tempfile.mkdtemp()
+        tmp_path = os.path.join(temp_dir, file.filename)
+        
+        with open(tmp_path, 'wb') as tmp_file:
             content = await file.read()
             tmp_file.write(content)
-            tmp_path = tmp_file.name
         
         try:
             # Get RAG system with specified chunking strategy
@@ -158,8 +162,12 @@ async def upload_document(
                 )
                 
         finally:
-            # Clean up temp file
-            os.unlink(tmp_path)
+            # Clean up temp file and directory
+            try:
+                os.unlink(tmp_path)
+                os.rmdir(temp_dir)
+            except:
+                pass
             
     except HTTPException:
         raise
@@ -191,15 +199,29 @@ async def query_rag(request: QueryRequest):
             top_k=request.top_k,
         )
         
-        # Extract citations from retrieved chunks
+        # Extract citations from sources
         citations = []
-        if "retrieved_chunks" in result:
-            for chunk in result["retrieved_chunks"]:
-                citations.append(Citation(
-                    source=chunk.get("metadata", {}).get("source", "Unknown"),
-                    page=chunk.get("metadata", {}).get("page"),
-                    chunk_id=chunk.get("metadata", {}).get("chunk_id"),
-                ))
+        sources = result.get("sources", [])
+        for source in sources:
+            citations.append(Citation(
+                source=source.get("source_file", "Unknown"),
+                page=source.get("page"),
+                chunk_id=str(source.get("id", "")),
+            ))
+        
+        # Format retrieved_chunks for frontend compatibility
+        retrieved_chunks = []
+        for source in sources:
+            retrieved_chunks.append({
+                "text": source.get("text", ""),
+                "similarity": source.get("score", 0.0),
+                "metadata": {
+                    "source": source.get("source_file", "Unknown"),
+                    "page": source.get("page"),
+                    "chunk_id": str(source.get("id", "")),
+                    "chunk_index": source.get("chunk_index", 0),
+                }
+            })
         
         processing_time = time.time() - start_time
         
@@ -207,6 +229,7 @@ async def query_rag(request: QueryRequest):
             answer=result["answer"],
             language=result.get("language", request.language),
             citations=citations,
+            retrieved_chunks=retrieved_chunks,
             processing_time=processing_time,
         )
         
@@ -256,6 +279,41 @@ async def list_documents():
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error listing documents: {str(e)}",
+        )
+
+
+@app.delete("/documents", response_model=DeleteDocumentResponse, tags=["Documents"])
+async def clear_all_documents():
+    """
+    Clear all documents from the database.
+    """
+    try:
+        rag = get_rag_system()
+        collection = rag.vector_store.collection
+        
+        # Get count before deletion
+        count_before = collection.count()
+        
+        if count_before == 0:
+            return DeleteDocumentResponse(
+                success=True,
+                message="Database is already empty",
+            )
+        
+        # Delete all documents
+        results = collection.get()
+        if results.get("ids"):
+            collection.delete(ids=results["ids"])
+        
+        return DeleteDocumentResponse(
+            success=True,
+            message=f"Successfully cleared database - Removed {count_before} chunks",
+        )
+        
+    except Exception as e:
+        return DeleteDocumentResponse(
+            success=False,
+            message=f"Error clearing database: {str(e)}",
         )
 
 

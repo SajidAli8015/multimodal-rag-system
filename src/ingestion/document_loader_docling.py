@@ -128,6 +128,68 @@ class DocumentLoader:
             tables = doc_dict.get('tables', [])
             table_count = len(tables) if tables else 0
             
+            # Extract structural information
+            pages = doc_dict.get('pages', [])
+            page_count = len(pages) if pages else 1
+            
+            # Count structural elements
+            elements = doc_dict.get('body', [])
+            element_types = {}
+            section_count = 0
+            heading_count = 0
+            figure_count = 0
+            list_count = 0
+            reference_count = 0
+            citation_count = 0
+            paragraph_count = 0
+            
+            for element in elements:
+                # Skip if element is not a dict
+                if not isinstance(element, dict):
+                    continue
+                    
+                elem_type = element.get('type', 'unknown')
+                element_types[elem_type] = element_types.get(elem_type, 0) + 1
+                
+                if elem_type == 'section':
+                    section_count += 1
+                elif elem_type in ['heading', 'title']:
+                    heading_count += 1
+                elif elem_type in ['figure', 'image']:
+                    figure_count += 1
+                elif elem_type in ['list', 'list-item']:
+                    list_count += 1
+                elif elem_type == 'reference':
+                    reference_count += 1
+                elif elem_type == 'paragraph':
+                    paragraph_count += 1
+            
+            # Extract references section if available
+            references = doc_dict.get('references', [])
+            if references:
+                reference_count = len(references)
+            
+            # Count citations in text (looking for [1], [2], etc. patterns)
+            import re
+            citation_pattern = r'\[\d+\]'
+            citations_found = re.findall(citation_pattern, markdown_content)
+            citation_count = len(set(citations_found))  # Unique citations
+            
+            # Extract main sections/chapters if available
+            main_sections = []
+            for element in elements:
+                # Skip if element is not a dict
+                if not isinstance(element, dict):
+                    continue
+                    
+                if element.get('type') in ['heading', 'title']:
+                    text = element.get('text', '').strip()
+                    if text and len(text) < 100:  # Reasonable heading length
+                        main_sections.append(text)
+            
+            # Word count estimate
+            word_count = len(markdown_content.split())
+            
             # Create document
             doc = Document(
                 content=markdown_content,
@@ -139,14 +201,25 @@ class DocumentLoader:
                     'parser': 'docling',
                     'table_count': table_count,
                     'has_tables': table_count > 0,
-                    'content_length': len(markdown_content)
+                    'content_length': len(markdown_content),
+                    'page_count': page_count,
+                    'section_count': section_count,
+                    'heading_count': heading_count,
+                    'figure_count': figure_count,
+                    'list_count': list_count,
+                    'reference_count': reference_count,
+                    'citation_count': citation_count,
+                    'paragraph_count': paragraph_count,
+                    'word_count': word_count,
+                    'main_sections': main_sections[:10],  # First 10 main sections
+                    'element_types': element_types
                 },
                 doc_id=path.stem,
                 source=str(path),
                 element_type='document'
             )
             
-            logger.info(f"Extracted document from {path.name} ({len(markdown_content)} chars, {table_count} tables)")
+            logger.info(f"Extracted document from {path.name} ({len(markdown_content)} chars, {page_count} pages, {section_count} sections, {table_count} tables, {citation_count} citations, {figure_count} figures)")
             return [doc]
             
         except Exception as e:
