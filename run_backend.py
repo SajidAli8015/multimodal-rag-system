@@ -9,7 +9,6 @@ os.environ["HF_HUB_CACHE"] = os.path.abspath(".hf_cache")
 os.environ["TRANSFORMERS_CACHE"] = os.path.abspath(".hf_cache")
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 
-
 import uvicorn
 from src.api.main import app
 

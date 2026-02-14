@@ -46,7 +46,7 @@ class Settings(BaseSettings):
         env="RETRIEVAL_MODE"
 )
     top_k_results: int = Field(default=5, env="TOP_K_RESULTS")
-    similarity_threshold: float = Field(default=0.7, env="SIMILARITY_THRESHOLD")
+    similarity_threshold: float = Field(default=0.5, env="SIMILARITY_THRESHOLD")
     
     # Generation
     max_output_tokens: int = Field(default=1024, env="MAX_OUTPUT_TOKENS")

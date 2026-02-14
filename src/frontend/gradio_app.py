@@ -98,18 +98,40 @@ class RAGInterface:
                 top_k=top_k,
             )
             
-            # Format response with citations
+            # Format response with enhanced citations
             answer = result["answer"]
+            sources = result.get("sources", [])
             
-            # Add citations if available
-            if "retrieved_chunks" in result and result["retrieved_chunks"]:
-                answer += "\n\n📚 **Sources:**\n"
-                seen_sources = set()
-                for i, chunk in enumerate(result["retrieved_chunks"], 1):
-                    source = chunk.get("metadata", {}).get("source", "Unknown")
-                    if source not in seen_sources:
-                        seen_sources.add(source)
-                        answer += f"{i}. {Path(source).name}\n"
+            # Replace generic [Source N] with inline citations
+            for i, source_info in enumerate(sources, 1):
+                source_file = Path(source_info.get("source_file", "Unknown")).stem
+                page_info = f", p.{source_info.get('page')}" if source_info.get('page') else ""
+                inline_citation = f"[{source_file}{page_info}]"
+                answer = answer.replace(f"[Source {i}]", inline_citation)
+            
+            # Add collapsible detailed sources section
+            if sources:
+                answer += "\n\n---\n\n"
+                answer += "<details>\n"
+                answer += f"<summary><b>📚 View Sources & References ({len(sources)} sources)</b></summary>\n\n"
+                
+                for i, source_info in enumerate(sources, 1):
+                    source_file = source_info.get("source_file", "Unknown")
+                    page = source_info.get("page")
+                    score = source_info.get("score", 0)
+                    excerpt = source_info.get("text", "")
+                    
+                    # Each source in a nested collapsible
+                    answer += f"<details>\n"
+                    answer += f"<summary><b>[{i}] 📄 {Path(source_file).name}</b>"
+                    if page:
+                        answer += f" • Page {page}"
+                    answer += f" • Relevance: {score:.1%}</summary>\n\n"
+                    answer += f"**Excerpt:**\n\n"
+                    answer += f"> {excerpt}\n\n"
+                    answer += f"</details>\n\n"
+                
+                answer += "</details>"
             
             return answer
             
@@ -137,10 +159,11 @@ class RAGInterface:
             for metadata in results["metadatas"]:
                 doc_id = metadata.get("doc_id")
                 if doc_id and doc_id not in doc_map:
+                    strategy = metadata.get("chunking_strategy", "legacy (re-upload for strategy info)")
                     doc_map[doc_id] = {
                         "source": Path(metadata.get("source", "Unknown")).name,
                         "chunks": 1,
-                        "strategy": metadata.get("chunking_strategy", "unknown"),
+                        "strategy": strategy,
                     }
                 elif doc_id:
                     doc_map[doc_id]["chunks"] += 1
@@ -237,16 +260,14 @@ def create_interface() -> gr.Blocks:
                                 label="Chunks to Retrieve",
                                 scale=1,
                             )
-                    
-                    with gr.Column(scale=1):
-                        gr.Markdown("### 📝 Examples\nClick to use:")
-                        # Examples: [message, language, top_k]
-                        example_questions = [
-                            ["What is artificial intelligence?", "Auto", 3],
-                            ["Explain machine learning in simple terms", "Auto", 3],
-                            ["ما هو الذكاء الاصطناعي؟", "Auto", 3],
-                            ["اشرح التعلم الآلي بطريقة بسيطة", "Auto", 3],
-                        ]
+                
+                # Examples: [message, language, top_k]
+                example_questions = [
+                    ["What is artificial intelligence?", "Auto", 3],
+                    ["Explain machine learning in simple terms", "Auto", 3],
+                    ["ما هو الذكاء الاصطناعي؟", "Auto", 3],
+                    ["اشرح التعلم الآلي بطريقة بسيطة", "Auto", 3],
+                ]
                 
                 chat_interface = gr.ChatInterface(
                     fn=interface.query_rag,
