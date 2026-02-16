@@ -164,8 +164,27 @@ class MultilingualRAG:
                 pass  # Vector store might be empty
         
         if document.doc_id in existing_ids:
-            logger.info(f"Skipping duplicate document: {document.doc_id}")
-            return []
+            # Find existing strategy for this doc_id (from any chunk metadata)
+            existing_strategy = None
+            for meta in existing_data.get("metadatas", []):
+                if meta and meta.get("doc_id") == document.doc_id:
+                    existing_strategy = meta.get("chunking_strategy")
+                    break
+
+            if existing_strategy == self.chunking_strategy:
+                logger.info(
+                    f"Skipping duplicate document (same strategy): {document.doc_id} "
+                    f"[strategy={existing_strategy}]"
+        )
+                return []
+
+        # Different strategy -> overwrite (delete old chunks then re-index)
+            logger.info(
+                f"Re-indexing document with new strategy: {document.doc_id} "
+                f"[old={existing_strategy}, new={self.chunking_strategy}]"
+    )
+            self.vector_store.collection.delete(where={"doc_id": document.doc_id})
+
         
         # For multilingual embeddings (E5), we should NOT heavily normalize text
         # as it breaks semantic matching. Only light cleaning.
