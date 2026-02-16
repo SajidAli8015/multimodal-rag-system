@@ -102,14 +102,14 @@ async def upload_document(
     """
     Upload and ingest a document into the RAG system.
     
-    Supported formats: PDF, DOCX, PPTX, HTML, CSV, XLSX, MD
+    Supported formats: PDF, DOCX, DOC, PPTX, HTML, CSV, XLSX, MD, TXT
     """
     start_time = time.time()
     
     try:
         # Validate file extension
         file_ext = Path(file.filename).suffix.lower()
-        supported_formats = {".pdf", ".docx", ".pptx", ".html", ".csv", ".xlsx", ".md"}
+        supported_formats = {".pdf", ".docx", ".doc", ".pptx", ".html", ".csv", ".xlsx", ".md", ".txt"}
         
         if file_ext not in supported_formats:
             raise HTTPException(
@@ -255,6 +255,10 @@ async def list_documents():
         # Extract unique documents
         doc_map = {}
         for metadata in results.get("metadatas", []):
+            # Skip metadata chunks when building document list
+            if metadata.get("is_metadata_chunk"):
+                continue
+                
             doc_id = metadata.get("doc_id")
             if doc_id and doc_id not in doc_map:
                 doc_map[doc_id] = {

@@ -31,7 +31,7 @@ class DocumentLoader:
     """Handles loading and parsing of various document types using Docling."""
     
     # All Docling supported formats
-    SUPPORTED_FORMATS = {'.pdf', '.docx', '.pptx', '.html', '.csv', '.xlsx', '.md', '.asciidoc'}
+    SUPPORTED_FORMATS = {'.pdf', '.docx', '.doc', '.pptx', '.html', '.csv', '.xlsx', '.md', '.txt', '.asciidoc'}
     
     def __init__(self):
         """Initialize the document loader with Docling converter."""
@@ -62,7 +62,15 @@ class DocumentLoader:
         logger.info(f"Loading file: {file_path}")
         
         try:
-            # Use Docling for all supported formats
+            # Handle plain text files directly (Docling doesn't support .txt)
+            if path.suffix.lower() == '.txt':
+                return self._load_text_file(path)
+            
+            # Handle old .doc format by converting to .docx first
+            if path.suffix.lower() == '.doc':
+                return self._load_doc_file(path)
+            
+            # Use Docling for all other supported formats
             return self._load_with_docling(path)
         except Exception as e:
             logger.error(f"Error loading file {file_path}: {e}")
@@ -225,6 +233,142 @@ class DocumentLoader:
         except Exception as e:
             logger.error(f"Docling parsing failed for {path.name}: {e}")
             raise
+    
+    def _load_text_file(self, path: Path) -> List[Document]:
+        """
+        Load a plain text file directly.
+        
+        Args:
+            path: Path to the .txt file
+            
+        Returns:
+            List containing a single Document object
+        """
+        logger.info(f"Loading plain text file: {path.name}")
+        
+        try:
+            # Read text file with encoding detection
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    content = f.read()
+            except UnicodeDecodeError:
+                # Fallback to latin-1 if UTF-8 fails
+                with open(path, 'r', encoding='latin-1') as f:
+                    content = f.read()
+            
+            if not content.strip():
+                raise ValueError(f"Empty text file: {path.name}")
+            
+            # Count basic statistics
+            lines = content.split('\n')
+            word_count = len(content.split())
+            char_count = len(content)
+            
+            # Create document
+            doc = Document(
+                content=content,
+                metadata={
+                    'file_name': path.name,
+                    'file_path': str(path),
+                    'file_type': 'text',
+                    'file_size': path.stat().st_size,
+                    'last_modified': datetime.fromtimestamp(path.stat().st_mtime).isoformat(),
+                    'line_count': len(lines),
+                    'word_count': word_count,
+                    'char_count': char_count,
+                    'encoding': 'utf-8'
+                },
+                doc_id=path.stem,
+                source=str(path),
+                element_type='text'
+            )
+            
+            logger.info(f"Loaded text file: {path.name} ({word_count} words, {len(lines)} lines)")
+            return [doc]
+            
+        except Exception as e:
+            logger.error(f"Failed to load text file {path.name}: {e}")
+            raise
+    
+    def _load_doc_file(self, path: Path) -> List[Document]:
+        """
+        Load a .doc file by converting it to .docx first.
+        
+        Args:
+            path: Path to the .doc file
+            
+        Returns:
+            List of Document objects
+        """
+        logger.info(f"Loading .doc file: {path.name}")
+        
+        try:
+            import subprocess
+            import tempfile
+            
+            # Create temporary .docx file
+            with tempfile.NamedTemporaryFile(suffix='.docx', delete=False) as tmp:
+                tmp_docx_path = tmp.name
+            
+            try:
+                # Try using LibreOffice to convert .doc to .docx
+                logger.info(f"Converting {path.name} to .docx format...")
+                result = subprocess.run(
+                    ['soffice', '--headless', '--convert-to', 'docx', '--outdir', 
+                     os.path.dirname(tmp_docx_path), str(path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=30
+                )
+                
+                if result.returncode != 0:
+                    raise RuntimeError(f"LibreOffice conversion failed: {result.stderr}")
+                
+                # The converted file will be in the same directory with .docx extension
+                converted_path = Path(os.path.dirname(tmp_docx_path)) / f"{path.stem}.docx"
+                
+                if not converted_path.exists():
+                    raise FileNotFoundError(f"Converted file not found: {converted_path}")
+                
+                # Load the converted .docx file with Docling
+                docs = self._load_with_docling(converted_path)
+                
+                # Update metadata to reflect original .doc source
+                for doc in docs:
+                    doc.metadata['original_format'] = 'doc'
+                    doc.metadata['file_name'] = path.name
+                    doc.metadata['file_path'] = str(path)
+                    doc.source = str(path)
+                
+                logger.info(f"Successfully converted and loaded {path.name}")
+                return docs
+                
+            finally:
+                # Clean up temporary files
+                if os.path.exists(tmp_docx_path):
+                    os.unlink(tmp_docx_path)
+                converted_path = Path(os.path.dirname(tmp_docx_path)) / f"{path.stem}.docx"
+                if converted_path.exists():
+                    os.unlink(converted_path)
+                    
+        except subprocess.TimeoutExpired:
+            logger.error(f"Conversion timeout for {path.name}")
+            raise RuntimeError(f"Document conversion timed out. Please convert {path.name} to .docx manually.")
+        except FileNotFoundError as e:
+            if 'soffice' in str(e):
+                logger.error("LibreOffice not found - required for .doc file conversion")
+                raise RuntimeError(
+                    "LibreOffice is required to process .doc files. Please install it:\n"
+                    "  macOS: brew install --cask libreoffice\n"
+                    "  Ubuntu: sudo apt-get install libreoffice\n"
+                    "Or convert the file to .docx format manually."
+                )
+            raise
+        except Exception as e:
+            logger.error(f"Failed to load .doc file {path.name}: {e}")
+            raise RuntimeError(
+                f"Failed to process .doc file. Please convert {path.name} to .docx format. Error: {e}"
+            )
     
     def get_supported_formats(self) -> set:
         """Return set of supported file formats."""

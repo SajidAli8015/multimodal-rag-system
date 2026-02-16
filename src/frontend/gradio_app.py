@@ -330,7 +330,7 @@ def create_interface() -> gr.Blocks:
                     with gr.Column():
                         file_upload = gr.File(
                             label="Select Document",
-                            file_types=[".pdf", ".docx", ".pptx", ".html", ".csv", ".xlsx", ".md"],
+                            file_types=[".pdf", ".docx", ".doc", ".pptx", ".html", ".csv", ".xlsx", ".md", ".txt"],
                         )
                         chunking_strategy = gr.Dropdown(
                             choices=["structural", "legal", "recursive", "fixed_size"],

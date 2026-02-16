@@ -9,7 +9,11 @@ A production-ready Retrieval-Augmented Generation (RAG) system supporting Englis
 - ✅ **Advanced Chunking**: 4 strategies (structural, legal, recursive, fixed-size)
 - ✅ **Smart Retrieval**: Semantic search with ChromaDB vector store
 - ✅ **Grounded Answers**: Citations with source references
-- ✅ **REST API**: FastAPI backend with 6 endpoints
+- ✅ **Document Metadata**: Auto-extracts citations, figures, tables, sections
+- ✅ **Structural Queries**: Answer "how many pages/citations/tables" questions
+- ✅ **Collapsible Citations**: Expandable source references with excerpts and relevance scores
+- ✅ **Backend-First Architecture**: Frontend requires backend (proper client-server separation)
+- ✅ **REST API**: FastAPI backend with 7 endpoints
 - ✅ **Web UI**: Gradio frontend with chat and document management
 
 ## 🚀 Quick Start
@@ -76,12 +80,14 @@ print(response["citations"])
 
 ## 📋 System Architecture
 
+**Important**: Frontend requires backend to function. It makes HTTP API calls rather than directly instantiating RAG components. This ensures single source of truth and proper separation of concerns.
+
 ```
 ┌─────────────────────────────────────────────────────────┐
 │                    Frontend (Gradio)                     │
 │           Chat | Upload Documents | Manage               │
 └──────────────────────┬──────────────────────────────────┘
-                       │ HTTP
+                       │ HTTP (requests library)
 ┌──────────────────────▼──────────────────────────────────┐
 │                  Backend (FastAPI)                       │
 │  /query | /upload | /documents | /health | /delete      │
@@ -144,7 +150,7 @@ VECTOR_STORE_PATH=./data/vector_store
 
 # Retrieval
 TOP_K_RESULTS=5
-SIMILARITY_THRESHOLD=0.7
+SIMILARITY_THRESHOLD=0.5  # Lowered for better cross-lingual retrieval
 
 # Generation
 MAX_OUTPUT_TOKENS=1024
@@ -176,6 +182,30 @@ LOG_FILE=./logs/rag_system.log
    - Best for: Simple text, chat logs
    - Sentence-boundary aware
    - Fast and predictable
+
+### Document Metadata Extraction
+
+When uploading documents, the system automatically extracts and indexes comprehensive metadata:
+
+**Structural Information:**
+- Page count, word count, character count
+- Section/article count, heading count
+- Table count, figure/image count, list count
+- Paragraph count and element type breakdown
+
+**Academic/Research Metadata:**
+- Citation count (e.g., [1], [2], [3])
+- Reference count from bibliography
+- Main sections/chapters (first 10)
+
+**Special Metadata Chunk:**
+Each document gets a dedicated metadata chunk with natural language descriptions, enabling queries like:
+- "How many citations are in the QanoonLLM paper?"
+- "What sections does the technical report have?"
+- "How many pages is the contract?"
+- "Does the document have tables or figures?"
+
+The metadata is embedded and searchable just like content chunks, with semantic retrieval ensuring relevant metadata is surfaced when needed.
 
 ## 📚 API Reference
 
@@ -215,10 +245,39 @@ List all ingested documents
 ```
 
 #### DELETE `/documents/{doc_id}`
-Delete a document by ID
+Delete a specific document by ID
+
+#### DELETE `/documents`
+Clear all documents from the database
 
 #### GET `/health`
 System health check
+
+### Frontend Features
+
+**Collapsible Citations:**
+- Main expandable section showing total source count
+- Individual collapsible sections per source with:
+  - Document name and page number
+  - Relevance percentage
+  - Text excerpts (up to 500 characters)
+- Uses HTML `<details>` tags for native browser collapsing
+- Set `sanitize_html=False` in Gradio Chatbot for proper rendering
+
+**Backend Health Checks:**
+- Frontend validates backend availability before each operation
+- Clear error messages if backend is not running:
+  ```
+  ❌ Backend is not running!
+  
+  Please start the backend server first:
+    python run_backend.py
+  ```
+
+**Default Settings:**
+- Top K retrieval: 5 chunks (adjustable 1-10)
+- Language: Auto-detect (English/Arabic)
+- All operations require active backend connection
 
 ### Python API
 
@@ -369,6 +428,17 @@ For issues and questions, please open a GitHub issue or contact the development 
 
 ---
 
-**Version**: 1.0.0  
-**Last Updated**: February 2026  
+**Version**: 1.1.0  
+**Last Updated**: February 15, 2026  
 **Status**: Production Ready ✅
+
+**Recent Updates (v1.1.0):**
+- ✨ Comprehensive document metadata extraction (citations, figures, tables, sections)
+- ✨ Collapsible citations with relevance scores and excerpts
+- ✨ Backend-first architecture (frontend requires backend)
+- ✨ Enhanced semantic retrieval with metadata chunks
+- ✨ Original filename preservation in uploaded documents
+- 🔧 Increased default top_k from 3 to 5 for better coverage
+- 🔧 Lowered similarity threshold to 0.5 for improved cross-lingual retrieval
+- 🐛 Fixed Arabic language support (removed character normalization)
+- 🐛 Fixed Docling element parsing with type safety checks
