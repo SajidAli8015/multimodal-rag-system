@@ -71,16 +71,24 @@ class MultilingualRAG:
         )
         
         # Retriever
-        if use_hybrid_search:
+        if settings.retrieval_mode == "hybrid":
             self.retriever = HybridRetriever(
                 vector_store=self.vector_store,
-                embedding_generator=self.embedding_generator
-            )
+                embedding_generator=self.embedding_generator,
+                top_k=settings.top_k_results,
+                similarity_threshold=settings.similarity_threshold
+    )
         else:
             self.retriever = SemanticRetriever(
                 vector_store=self.vector_store,
-                embedding_generator=self.embedding_generator
-            )
+                embedding_generator=self.embedding_generator,
+                top_k=settings.top_k_results,
+                similarity_threshold=settings.similarity_threshold
+    )
+    
+        logger.info(f"Retrieval mode: {settings.retrieval_mode}")
+        logger.info(f"Retriever class: {type(self.retriever).__name__}")
+
         
         # Answer generator
         self.answer_generator = AnswerGenerator(api_key=api_key)
@@ -155,8 +163,27 @@ class MultilingualRAG:
                 pass  # Vector store might be empty
         
         if document.doc_id in existing_ids:
-            logger.info(f"Skipping duplicate document: {document.doc_id}")
-            return []
+            # Find existing strategy for this doc_id (from any chunk metadata)
+            existing_strategy = None
+            for meta in existing_data.get("metadatas", []):
+                if meta and meta.get("doc_id") == document.doc_id:
+                    existing_strategy = meta.get("chunking_strategy")
+                    break
+
+            if existing_strategy == self.chunking_strategy:
+                logger.info(
+                    f"Skipping duplicate document (same strategy): {document.doc_id} "
+                    f"[strategy={existing_strategy}]"
+        )
+                return []
+
+        # Different strategy -> overwrite (delete old chunks then re-index)
+            logger.info(
+                f"Re-indexing document with new strategy: {document.doc_id} "
+                f"[old={existing_strategy}, new={self.chunking_strategy}]"
+    )
+            self.vector_store.collection.delete(where={"doc_id": document.doc_id})
+
         
         # For multilingual embeddings (E5), we should NOT heavily normalize text
         # as it breaks semantic matching. Only light cleaning.

@@ -8,6 +8,8 @@ from typing import List, Dict, Any, Optional
 import logging
 from dataclasses import dataclass
 from datetime import datetime
+import hashlib
+
 
 # Docling for unified document parsing
 from docling.document_converter import DocumentConverter
@@ -120,6 +122,12 @@ class DocumentLoader:
             
             # Export to markdown for clean text extraction
             markdown_content = result.document.export_to_markdown()
+           
+           # Hash-based doc_id from normalized markdown
+            normalized_for_id = markdown_content.strip()
+            doc_id = hashlib.sha256(normalized_for_id.encode("utf-8")).hexdigest()[:16]
+
+            
             
             # Get structured dictionary for metadata
             doc_dict = result.document.export_to_dict()
@@ -133,15 +141,17 @@ class DocumentLoader:
                 content=markdown_content,
                 metadata={
                     'file_name': path.name,
+                    'original_filename': path.name,
                     'file_path': str(path),
                     'file_type': path.suffix[1:],
                     'created_at': datetime.now().isoformat(),
                     'parser': 'docling',
+                    'doc_id_method': 'sha256(markdown)[:16]',
                     'table_count': table_count,
                     'has_tables': table_count > 0,
                     'content_length': len(markdown_content)
                 },
-                doc_id=path.stem,
+                doc_id=doc_id,
                 source=str(path),
                 element_type='document'
             )
