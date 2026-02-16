@@ -26,6 +26,7 @@ class QueryResponse(BaseModel):
     answer: str = Field(..., description="The generated answer")
     language: str = Field(..., description="Detected or specified language")
     citations: List[Citation] = Field(default_factory=list, description="Source citations")
+    retrieved_chunks: List[dict] = Field(default_factory=list, description="Full retrieved chunks data")
     processing_time: float = Field(..., description="Processing time in seconds")
 
 

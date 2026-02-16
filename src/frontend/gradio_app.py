@@ -2,25 +2,26 @@
 
 import os
 import gradio as gr
+import requests
 from pathlib import Path
 from typing import List, Tuple, Optional
-
-from src.rag_system import MultilingualRAG
 
 
 class RAGInterface:
     """Gradio interface for the RAG system."""
     
-    def __init__(self):
+    def __init__(self, backend_url: str = "http://localhost:8000"):
         """Initialize the RAG interface."""
-        self.rag_system: Optional[MultilingualRAG] = None
+        self.backend_url = backend_url
         self.current_chunking_strategy = "structural"
         
-    def get_rag_system(self) -> MultilingualRAG:
-        """Get or initialize the RAG system."""
-        if self.rag_system is None or self.rag_system.chunking_strategy != self.current_chunking_strategy:
-            self.rag_system = MultilingualRAG(chunking_strategy=self.current_chunking_strategy)
-        return self.rag_system
+    def check_backend_health(self) -> bool:
+        """Check if backend is available."""
+        try:
+            response = requests.get(f"{self.backend_url}/health", timeout=2)
+            return response.status_code == 200
+        except:
+            return False
     
     def upload_document(
         self,
@@ -42,10 +43,13 @@ class RAGInterface:
         if file is None:
             return "⚠️ Please select a file to upload."
         
+        # Check backend health
+        if not self.check_backend_health():
+            return "❌ Backend is not running!\n\nPlease start the backend server first:\n  python run_backend.py"
+        
         try:
             progress(0, desc="Initializing...")
             self.current_chunking_strategy = chunking_strategy
-            rag = self.get_rag_system()
             
             # Get file path
             file_path = file.name if hasattr(file, 'name') else str(file)
@@ -53,16 +57,32 @@ class RAGInterface:
             
             progress(0.3, desc=f"Processing {file_name}...")
             
-            # Ingest document (returns number of chunks created)
-            num_chunks = rag.ingest_document(file_path)
+            # Upload to backend API
+            with open(file_path, 'rb') as f:
+                files = {'file': (file_name, f)}
+                params = {'chunking_strategy': chunking_strategy}
+                response = requests.post(
+                    f"{self.backend_url}/documents/upload",
+                    files=files,
+                    params=params,
+                    timeout=120
+                )
             
             progress(1.0, desc="Complete!")
             
-            if num_chunks > 0:
-                return f"✅ Successfully ingested '{file_name}'\n📄 Created {num_chunks} chunks\n🔧 Strategy: {chunking_strategy}"
+            if response.status_code == 200:
+                data = response.json()
+                if data.get('success'):
+                    num_chunks = data.get('chunks_created', 0)
+                    return f"✅ Successfully ingested '{file_name}'\n📄 Created {num_chunks} chunks\n🔧 Strategy: {chunking_strategy}"
+                else:
+                    return f"⚠️ {data.get('message', 'Upload failed')}"
             else:
-                return f"⚠️ Document '{file_name}' was already ingested (duplicate detected)"
+                error = response.json().get('detail', 'Unknown error')
+                return f"❌ Error: {error}"
                 
+        except requests.exceptions.ConnectionError:
+            return "❌ Cannot connect to backend!\n\nPlease start the backend server first:\n  python run_backend.py"
         except Exception as e:
             return f"❌ Error: {str(e)}"
     
@@ -88,19 +108,42 @@ class RAGInterface:
         if not message.strip():
             return "⚠️ Please enter a question."
         
+        # Check backend health
+        if not self.check_backend_health():
+            return "❌ Backend is not running!\n\nPlease start the backend server first:\n  python run_backend.py"
+        
         try:
-            rag = self.get_rag_system()
-            
-            # Process query
-            result = rag.query(
-                question=message,
-                language=language.lower(),
-                top_k=top_k,
+            # Query backend API
+            response = requests.post(
+                f"{self.backend_url}/query",
+                json={
+                    "question": message,
+                    "language": language.lower(),
+                    "top_k": top_k
+                },
+                timeout=60
             )
+            
+            if response.status_code != 200:
+                error = response.json().get('detail', 'Unknown error')
+                return f"❌ Error: {error}"
+            
+            result = response.json()
             
             # Format response with enhanced citations
             answer = result["answer"]
-            sources = result.get("sources", [])
+            chunks = result.get("retrieved_chunks", [])
+            
+            # Extract sources from chunks
+            sources = []
+            for chunk in chunks:
+                metadata = chunk.get("metadata", {})
+                sources.append({
+                    "source_file": metadata.get("source", "Unknown"),
+                    "page": metadata.get("page"),
+                    "score": chunk.get("similarity", 0),
+                    "text": chunk.get("text", "")
+                })
             
             # Replace generic [Source N] with inline citations
             for i, source_info in enumerate(sources, 1):
@@ -135,6 +178,8 @@ class RAGInterface:
             
             return answer
             
+        except requests.exceptions.ConnectionError:
+            return "❌ Cannot connect to backend!\n\nPlease start the backend server first:\n  python run_backend.py"
         except Exception as e:
             return f"❌ Error: {str(e)}"
     
@@ -145,39 +190,37 @@ class RAGInterface:
         Returns:
             Formatted list of documents
         """
+        # Check backend health
+        if not self.check_backend_health():
+            return "❌ Backend is not running!\n\nPlease start the backend server first:\n  python run_backend.py"
+        
         try:
-            rag = self.get_rag_system()
-            collection = rag.vector_store.collection
+            # Call backend API
+            response = requests.get(f"{self.backend_url}/documents", timeout=10)
+            response.raise_for_status()
+            data = response.json()
             
-            results = collection.get(include=["metadatas"])
+            documents = data.get("documents", [])
             
-            if not results.get("metadatas"):
+            if not documents:
                 return "📭 No documents ingested yet."
             
-            # Get unique documents
-            doc_map = {}
-            for metadata in results["metadatas"]:
-                doc_id = metadata.get("doc_id")
-                if doc_id and doc_id not in doc_map:
-                    strategy = metadata.get("chunking_strategy", "legacy (re-upload for strategy info)")
-                    doc_map[doc_id] = {
-                        "source": Path(metadata.get("source", "Unknown")).name,
-                        "chunks": 1,
-                        "strategy": strategy,
-                    }
-                elif doc_id:
-                    doc_map[doc_id]["chunks"] += 1
-            
             # Format output
-            output = f"📚 **Total Documents:** {len(doc_map)}\n\n"
-            for doc_id, info in doc_map.items():
-                output += f"📄 **{info['source']}**\n"
-                output += f"   • Chunks: {info['chunks']}\n"
-                output += f"   • Strategy: {info['strategy']}\n"
-                output += f"   • ID: {doc_id}\n\n"
+            output = f"📚 **Total Documents:** {data.get('total_count', len(documents))}\n\n"
+            for doc in documents:
+                filename = Path(doc.get("filename", "Unknown")).name
+                output += f"📄 **{filename}**\n"
+                output += f"   • Chunks: {doc.get('chunk_count', 0)}\n"
+                strategy = doc.get('chunking_strategy', 'unknown')
+                if strategy == 'unknown':
+                    strategy = 'legacy (re-upload for strategy info)'
+                output += f"   • Strategy: {strategy}\n"
+                output += f"   • ID: {doc.get('doc_id', 'N/A')}\n\n"
             
             return output
             
+        except requests.exceptions.ConnectionError:
+            return "❌ Cannot connect to backend!\n\nPlease start the backend server first:\n  python run_backend.py"
         except Exception as e:
             return f"❌ Error: {str(e)}"
     
@@ -188,23 +231,27 @@ class RAGInterface:
         Returns:
             Status message
         """
+        # Check backend health
+        if not self.check_backend_health():
+            return "❌ Backend is not running!\n\nPlease start the backend server first:\n  python run_backend.py"
+        
         try:
-            rag = self.get_rag_system()
-            collection = rag.vector_store.collection
+            # Call backend API to clear all documents
+            response = requests.delete(f"{self.backend_url}/documents", timeout=30)
+            response.raise_for_status()
+            data = response.json()
             
-            # Get count before deletion
-            count_before = collection.count()
+            if data.get("success"):
+                return f"🗑️ {data.get('message', 'Database cleared successfully')}"
+            else:
+                return f"⚠️ {data.get('message', 'Failed to clear database')}"
             
-            if count_before == 0:
-                return "ℹ️ Database is already empty."
-            
-            # Delete all documents
-            results = collection.get()
-            if results.get("ids"):
-                collection.delete(ids=results["ids"])
-            
-            return f"🗑️ Successfully cleared database\n📊 Removed {count_before} chunks"
-            
+        except requests.exceptions.ConnectionError:
+            return "❌ Cannot connect to backend!\n\nPlease start the backend server first:\n  python run_backend.py"
+        except requests.exceptions.HTTPError as e:
+            if e.response.status_code == 404:
+                return "❌ Clear endpoint not found. Please update the backend."
+            return f"❌ HTTP Error: {str(e)}"
         except Exception as e:
             return f"❌ Error: {str(e)}"
 
@@ -244,6 +291,7 @@ def create_interface() -> gr.Blocks:
                             height=500,
                             placeholder="Upload documents and ask questions...",
                             show_label=False,
+                            sanitize_html=False,
                         )
                         with gr.Row():
                             language = gr.Dropdown(
@@ -255,7 +303,7 @@ def create_interface() -> gr.Blocks:
                             top_k = gr.Slider(
                                 minimum=1,
                                 maximum=10,
-                                value=3,
+                                value=5,
                                 step=1,
                                 label="Chunks to Retrieve",
                                 scale=1,
@@ -263,10 +311,10 @@ def create_interface() -> gr.Blocks:
                 
                 # Examples: [message, language, top_k]
                 example_questions = [
-                    ["What is artificial intelligence?", "Auto", 3],
-                    ["Explain machine learning in simple terms", "Auto", 3],
-                    ["ما هو الذكاء الاصطناعي؟", "Auto", 3],
-                    ["اشرح التعلم الآلي بطريقة بسيطة", "Auto", 3],
+                    ["What is artificial intelligence?", "Auto", 5],
+                    ["Explain machine learning in simple terms", "Auto", 5],
+                    ["ما هو الذكاء الاصطناعي؟", "Auto", 5],
+                    ["اشرح التعلم الآلي بطريقة بسيطة", "Auto", 5],
                 ]
                 
                 chat_interface = gr.ChatInterface(
