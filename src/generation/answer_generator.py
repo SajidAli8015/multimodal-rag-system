@@ -108,12 +108,58 @@ Important: Do not make up information. Only use what's in the context.""",
         
         logger.info(f"Initialized Gemini model: {self.model_name}")
     
+    def generate_answer_stream(
+        self, 
+        query: str,
+        retrieved_chunks: List[tuple[TextChunk, float]],
+        language: str = "en",
+        include_metadata: bool = True,
+        conversation_history: List[Dict[str, str]] = None
+    ):
+        """
+        Generate an answer with streaming support.
+        
+        Args:
+            query: User's question
+            retrieved_chunks: List of (chunk, score) tuples
+            language: Response language ('en' or 'ar')
+            include_metadata: Include chunk metadata in sources
+            conversation_history: Previous conversation messages for context
+            
+        Yields:
+            Chunks of the generated answer text
+        """
+        if not retrieved_chunks:
+            # For no context, return immediately
+            if language == "ar":
+                yield "عذراً، لا أستطيع العثور على معلومات ذات صلة في المستندات المتاحة للإجابة على سؤالك."
+            else:
+                yield "I apologize, but I couldn't find relevant information in the available documents to answer your question."
+            return
+        
+        # Prepare context from chunks
+        context = self._format_context(retrieved_chunks)
+        
+        # Build prompt with conversation history
+        prompt = self._build_prompt(query, context, language, conversation_history or [])
+        
+        # Generate streaming response - forward Gemini's stream directly
+        try:
+            response = self.model.generate_content(prompt, stream=True)
+            for chunk in response:
+                if chunk.text:
+                    yield chunk.text
+        except Exception as e:
+            logger.error(f"Error generating streaming answer: {e}")
+            yield self._get_error_message(language)
+    
     def generate_answer(
         self, 
         query: str,
         retrieved_chunks: List[tuple[TextChunk, float]],
         language: str = "en",
-        include_metadata: bool = True
+        include_metadata: bool = True,
+        conversation_history: List[Dict[str, str]] = None
     ) -> GeneratedAnswer:
         """
         Generate an answer based on retrieved context.
@@ -123,6 +169,7 @@ Important: Do not make up information. Only use what's in the context.""",
             retrieved_chunks: List of (chunk, score) tuples
             language: Response language ('en' or 'ar')
             include_metadata: Include chunk metadata in sources
+            conversation_history: Previous conversation messages for context
             
         Returns:
             GeneratedAnswer object
@@ -133,8 +180,8 @@ Important: Do not make up information. Only use what's in the context.""",
         # Prepare context from chunks
         context = self._format_context(retrieved_chunks)
         
-        # Build prompt
-        prompt = self._build_prompt(query, context, language)
+        # Build prompt with conversation history
+        prompt = self._build_prompt(query, context, language, conversation_history or [])
         
         # Generate response
         try:
@@ -179,14 +226,29 @@ Important: Do not make up information. Only use what's in the context.""",
         
         return "\n".join(context_parts)
     
-    def _build_prompt(self, query: str, context: str, language: str) -> str:
-        """Build the complete prompt for the LLM."""
+    def _build_prompt(self, query: str, context: str, language: str, conversation_history: List[Dict[str, str]] = None) -> str:
+        """Build the complete prompt for the LLM with optional conversation history."""
         system_prompt = self.SYSTEM_PROMPTS.get(language, self.SYSTEM_PROMPTS["en"])
+        
+        # Format conversation history if provided
+        conversation_section = ""
+        if conversation_history:
+            if language == "ar":
+                conversation_section = "\n\nالمحادثة السابقة:\n"
+                for msg in conversation_history:
+                    role_label = "المستخدم" if msg["role"] == "user" else "المساعد"
+                    conversation_section += f"{role_label}: {msg['content']}\n"
+            else:
+                conversation_section = "\n\nPrevious Conversation:\n"
+                for msg in conversation_history:
+                    role_label = "User" if msg["role"] == "user" else "Assistant"
+                    conversation_section += f"{role_label}: {msg['content']}\n"
         
         if language == "ar":
             prompt = f"""{system_prompt}
 
 مهم جداً: يجب أن تكون الإجابة باللغة العربية فقط.
+{conversation_section}
 
 السياق:
 {context}
@@ -198,6 +260,7 @@ Important: Do not make up information. Only use what's in the context.""",
             prompt = f"""{system_prompt}
 
 IMPORTANT: Your answer must be in {language.upper()} language.
+{conversation_section}
 
 Context:
 {context}

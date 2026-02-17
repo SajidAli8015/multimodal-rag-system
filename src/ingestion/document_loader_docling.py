@@ -246,7 +246,7 @@ class DocumentLoader:
     
     def _load_text_file(self, path: Path) -> List[Document]:
         """
-        Load a plain text file directly.
+        Load a plain text file directly with automatic encoding detection.
         
         Args:
             path: Path to the .txt file
@@ -257,14 +257,23 @@ class DocumentLoader:
         logger.info(f"Loading plain text file: {path.name}")
         
         try:
-            # Read text file with encoding detection
-            try:
-                with open(path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-            except UnicodeDecodeError:
-                # Fallback to latin-1 if UTF-8 fails
-                with open(path, 'r', encoding='latin-1') as f:
-                    content = f.read()
+            # Try multiple encodings in order of likelihood
+            encodings = ['utf-8', 'utf-16', 'utf-16le', 'utf-16be', 'cp1256', 'iso-8859-6', 'latin-1']
+            content = None
+            detected_encoding = None
+            
+            for encoding in encodings:
+                try:
+                    with open(path, 'r', encoding=encoding) as f:
+                        content = f.read()
+                    detected_encoding = encoding
+                    logger.info(f"Successfully decoded {path.name} with {encoding}")
+                    break
+                except (UnicodeDecodeError, UnicodeError):
+                    continue
+            
+            if content is None:
+                raise ValueError(f"Could not decode {path.name} with any supported encoding")
             
             if not content.strip():
                 raise ValueError(f"Empty text file: {path.name}")
@@ -286,14 +295,14 @@ class DocumentLoader:
                     'line_count': len(lines),
                     'word_count': word_count,
                     'char_count': char_count,
-                    'encoding': 'utf-8'
+                    'encoding': detected_encoding
                 },
                 doc_id=path.stem,
                 source=str(path),
                 element_type='text'
             )
             
-            logger.info(f"Loaded text file: {path.name} ({word_count} words, {len(lines)} lines)")
+            logger.info(f"Loaded text file: {path.name} ({word_count} words, {len(lines)} lines, encoding: {detected_encoding})")
             return [doc]
             
         except Exception as e:

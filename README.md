@@ -15,6 +15,11 @@ A production-ready Retrieval-Augmented Generation (RAG) system supporting Englis
 - ✅ **Backend-First Architecture**: Frontend requires backend (proper client-server separation)
 - ✅ **REST API**: FastAPI backend with 7 endpoints
 - ✅ **Web UI**: Gradio frontend with chat and document management
+- ✅ **💬 Chat Sessions**: Persistent conversation management with memory (NEW!)
+  - 💾 Save and load chat sessions
+  - 🔄 Conversation memory and context awareness
+  - 📚 Session history across restarts
+  - 🎨 ChatGPT-like interface
 
 ## 🚀 Quick Start
 
@@ -404,6 +409,28 @@ pip install -r requirements.txt --force-reinstall
 - Implement rate limiting in production
 - Add authentication for public deployments
 
+## � Chat Sessions (NEW!)
+
+The system now includes persistent chat session management:
+
+### Features
+- **💾 Persistent Storage**: Sessions saved to SQLite database
+- **🔄 Conversation Memory**: LLM remembers previous questions and answers
+- **📚 Session Management**: Create, load, and delete chat sessions
+- **🎨 Modern UI**: ChatGPT-like interface with session sidebar
+- **🔁 Survives Restarts**: Sessions persist across system restarts
+
+### Quick Start
+1. Click "➕ New Chat" to start a fresh conversation
+2. Ask questions - the system remembers context
+3. Load previous sessions from the dropdown
+4. Sessions automatically save to `./data/chat_sessions.db`
+
+### Documentation
+- 📖 [Complete Chat Sessions Guide](docs/CHAT_SESSIONS.md)
+- 🚀 [Quick Start Guide](docs/QUICK_START_SESSIONS.md)
+- 📝 [Implementation Details](docs/IMPLEMENTATION_SUMMARY.md)
+
 ## 📈 Future Roadmap
 
 - [ ] Image and chart processing (multimodal)
@@ -413,6 +440,7 @@ pip install -r requirements.txt --force-reinstall
 - [ ] Batch processing optimization
 - [ ] Real-time document updates
 - [ ] User authentication system
+- [x] Chat session management with conversation memory ✅ (v1.2.0)
 
 ## 📝 License
 
@@ -428,11 +456,18 @@ For issues and questions, please open a GitHub issue or contact the development 
 
 ---
 
-**Version**: 1.1.0  
-**Last Updated**: February 15, 2026  
+**Version**: 1.2.0  
+**Last Updated**: February 18, 2026  
 **Status**: Production Ready ✅
 
-**Recent Updates (v1.1.0):**
+**Recent Updates (v1.2.0):**
+- ✨ **Chat Session Management**: Persistent conversations with memory
+- ✨ **Conversation Context**: LLM remembers previous questions and answers
+- ✨ **Modern UI**: ChatGPT-like session management interface
+- ✨ **SQLite Persistence**: Sessions survive restarts
+- ✨ **Session API**: Full REST API for session management
+
+**Updates (v1.1.0):**
 - ✨ Comprehensive document metadata extraction (citations, figures, tables, sections)
 - ✨ Collapsible citations with relevance scores and excerpts
 - ✨ Backend-first architecture (frontend requires backend)

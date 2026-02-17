@@ -2,6 +2,7 @@
 
 import os
 import time
+import json
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
@@ -9,7 +10,7 @@ import tempfile
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from src.rag_system import MultilingualRAG
 from config.settings import settings
@@ -22,7 +23,11 @@ from src.api.models import (
     DocumentListResponse,
     DeleteDocumentResponse,
     HealthResponse,
+    SessionCreateRequest,
+    SessionResponse,
+    SessionListResponse,
 )
+from src.chat_sessions import ChatSessionManager
 
 # Initialize FastAPI app
 app = FastAPI(
@@ -42,6 +47,7 @@ app.add_middleware(
 
 # Initialize RAG system (singleton)
 rag_system: Optional[MultilingualRAG] = None
+session_manager: Optional[ChatSessionManager] = None
 
 
 def get_rag_system() -> MultilingualRAG:
@@ -52,10 +58,19 @@ def get_rag_system() -> MultilingualRAG:
     return rag_system
 
 
+def get_session_manager() -> ChatSessionManager:
+    """Get or initialize the session manager."""
+    global session_manager
+    if session_manager is None:
+        session_manager = ChatSessionManager(db_path="./data/chat_sessions.db")
+    return session_manager
+
+
 @app.on_event("startup")
 async def startup_event():
     """Initialize the RAG system on startup."""
     get_rag_system()
+    get_session_manager()
 
 
 @app.get("/", tags=["General"])
@@ -185,18 +200,29 @@ async def query_rag(request: QueryRequest):
     """
     Query the RAG system with a question.
     
-    Supports both English and Arabic queries.
+    Supports both English and Arabic queries with optional session context.
     """
     start_time = time.time()
     
     try:
         rag = get_rag_system()
+        manager = get_session_manager()
         
-        # Process query
+        # Get conversation history if session_id is provided
+        conversation_history = []
+        if request.session_id:
+            history = manager.get_conversation_history(request.session_id, limit=10)
+            conversation_history = [
+                {"role": msg["role"], "content": msg["content"]}
+                for msg in history
+            ]
+        
+        # Process query with conversation context
         result = rag.query(
             question=request.question,
             language=request.language,
             top_k=request.top_k,
+            conversation_history=conversation_history,
         )
         
         # Extract citations from sources
@@ -225,18 +251,160 @@ async def query_rag(request: QueryRequest):
         
         processing_time = time.time() - start_time
         
+        # Save messages to session if session_id is provided
+        if request.session_id:
+            # Save user message
+            manager.add_message(
+                session_id=request.session_id,
+                role="user",
+                content=request.question
+            )
+            
+            # Save assistant message with sources
+            sources_list = [
+                {
+                    "source": source.get("source_file", "Unknown"),
+                    "page": source.get("page"),
+                    "text": source.get("text", "")[:200],  # First 200 chars
+                }
+                for source in sources
+            ]
+            manager.add_message(
+                session_id=request.session_id,
+                role="assistant",
+                content=result["answer"],
+                sources=sources_list
+            )
+        
         return QueryResponse(
             answer=result["answer"],
             language=result.get("language", request.language),
             citations=citations,
             retrieved_chunks=retrieved_chunks,
             processing_time=processing_time,
+            session_id=request.session_id,
         )
         
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error processing query: {str(e)}",
+        )
+
+
+@app.post("/query/stream", tags=["Query"])
+async def query_rag_stream(request: QueryRequest):
+    """
+    Query the RAG system with streaming response.
+    
+    Supports both English and Arabic queries with real-time streaming and optional session context.
+    """
+    try:
+        rag = get_rag_system()
+        manager = get_session_manager()
+        
+        # Get conversation history if session_id is provided
+        conversation_history = []
+        if request.session_id:
+            history = manager.get_conversation_history(request.session_id, limit=10)
+            conversation_history = [
+                {"role": msg["role"], "content": msg["content"]}
+                for msg in history
+            ]
+        
+        async def generate():
+            """Generate streaming response with sources."""
+            sources_sent = False
+            full_answer = ""  # Accumulate full answer for session storage
+            sources_for_storage = []
+            
+            for text_chunk, sources in rag.query_stream(
+                question=request.question,
+                language=request.language,
+                top_k=request.top_k,
+                conversation_history=conversation_history,
+            ):
+                # Send sources once at the beginning
+                if sources and not sources_sent:
+                    # Format sources for frontend
+                    retrieved_chunks = []
+                    for source in sources:
+                        retrieved_chunks.append({
+                            "text": source.get("text", ""),
+                            "similarity": source.get("score", 0.0),
+                            "metadata": {
+                                "source": source.get("source_file", "Unknown"),
+                                "page": source.get("page"),
+                                "chunk_id": str(source.get("id", "")),
+                                "chunk_index": source.get("chunk_index", 0),
+                            }
+                        })
+                    
+                    # Send metadata as first chunk
+                    metadata_chunk = {
+                        "type": "metadata",
+                        "sources": retrieved_chunks,
+                        "language": request.language
+                    }
+                    yield f"data: {json.dumps(metadata_chunk, ensure_ascii=False)}\n\n"
+                    sources_sent = True
+                    
+                    # Store sources for session
+                    sources_for_storage = [
+                        {
+                            "source": source.get("source_file", "Unknown"),
+                            "page": source.get("page"),
+                            "text": source.get("text", "")[:200],
+                        }
+                        for source in sources
+                    ]
+                
+                # Send text chunks
+                if text_chunk:
+                    full_answer += text_chunk  # Accumulate answer
+                    data_chunk = {
+                        "type": "content",
+                        "text": text_chunk
+                    }
+                    yield f"data: {json.dumps(data_chunk, ensure_ascii=False)}\n\n"
+            
+            # Save to session if session_id is provided
+            if request.session_id:
+                # Save user message
+                manager.add_message(
+                    session_id=request.session_id,
+                    role="user",
+                    content=request.question
+                )
+                
+                # Save assistant message with sources
+                manager.add_message(
+                    session_id=request.session_id,
+                    role="assistant",
+                    content=full_answer,
+                    sources=sources_for_storage
+                )
+            
+            # Send completion signal with session_id
+            completion_data = {"type": "done"}
+            if request.session_id:
+                completion_data["session_id"] = request.session_id
+            yield f"data: {json.dumps(completion_data)}\n\n"
+        
+        return StreamingResponse(
+            generate(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no"
+            }
+        )
+        
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error processing streaming query: {str(e)}",
         )
 
 
@@ -356,6 +524,163 @@ async def delete_document(doc_id: str):
         return DeleteDocumentResponse(
             success=False,
             message=f"Error deleting document: {str(e)}",
+        )
+
+
+# ============================================================================
+# Chat Session Endpoints
+# ============================================================================
+
+@app.post("/sessions", response_model=SessionResponse, tags=["Sessions"])
+async def create_session(request: SessionCreateRequest):
+    """Create a new chat session."""
+    try:
+        manager = get_session_manager()
+        session = manager.create_session(title=request.title)
+        
+        return SessionResponse(
+            session_id=session.session_id,
+            title=session.title,
+            created_at=session.created_at,
+            updated_at=session.updated_at,
+            messages=[],
+            metadata=session.metadata,
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error creating session: {str(e)}",
+        )
+
+
+@app.get("/sessions", response_model=SessionListResponse, tags=["Sessions"])
+async def list_sessions(limit: int = 50):
+    """List all chat sessions."""
+    try:
+        manager = get_session_manager()
+        sessions = manager.list_sessions(limit=limit)
+        
+        return SessionListResponse(
+            sessions=sessions,
+            total_count=len(sessions),
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error listing sessions: {str(e)}",
+        )
+
+
+@app.get("/sessions/{session_id}", response_model=SessionResponse, tags=["Sessions"])
+async def get_session(session_id: str):
+    """Get a specific chat session with all messages."""
+    try:
+        manager = get_session_manager()
+        session = manager.get_session(session_id)
+        
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Session '{session_id}' not found",
+            )
+        
+        # Convert messages to dict format
+        messages = [
+            {
+                "role": msg.role,
+                "content": msg.content,
+                "timestamp": msg.timestamp,
+                "sources": msg.sources,
+            }
+            for msg in session.messages
+        ]
+        
+        return SessionResponse(
+            session_id=session.session_id,
+            title=session.title,
+            created_at=session.created_at,
+            updated_at=session.updated_at,
+            messages=messages,
+            metadata=session.metadata,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error getting session: {str(e)}",
+        )
+
+
+@app.delete("/sessions/{session_id}", tags=["Sessions"])
+async def delete_session(session_id: str):
+    """Delete a chat session and all its messages."""
+    try:
+        manager = get_session_manager()
+        success = manager.delete_session(session_id)
+        
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Session '{session_id}' not found",
+            )
+        
+        return {"success": True, "message": f"Session '{session_id}' deleted successfully"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error deleting session: {str(e)}",
+        )
+
+
+@app.patch("/sessions/{session_id}", response_model=SessionResponse, tags=["Sessions"])
+async def update_session(session_id: str, request: SessionCreateRequest):
+    """Update session title."""
+    try:
+        manager = get_session_manager()
+        
+        if request.title:
+            success = manager.update_session_title(session_id, request.title)
+            if not success:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Session '{session_id}' not found",
+                )
+        
+        # Get updated session
+        session = manager.get_session(session_id)
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Session '{session_id}' not found",
+            )
+        
+        messages = [
+            {
+                "role": msg.role,
+                "content": msg.content,
+                "timestamp": msg.timestamp,
+                "sources": msg.sources,
+            }
+            for msg in session.messages
+        ]
+        
+        return SessionResponse(
+            session_id=session.session_id,
+            title=session.title,
+            created_at=session.created_at,
+            updated_at=session.updated_at,
+            messages=messages,
+            metadata=session.metadata,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error updating session: {str(e)}",
         )
 
 

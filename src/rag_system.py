@@ -359,7 +359,8 @@ class MultilingualRAG:
         question: str,
         language: str = None,
         top_k: int = None,
-        return_format: str = "text"
+        return_format: str = "text",
+        conversation_history: List[Dict[str, str]] = None
     ) -> Dict[str, Any]:
         """
         Query the RAG system.
@@ -369,6 +370,7 @@ class MultilingualRAG:
             language: Response language ('en', 'ar', or None for auto-detect)
             top_k: Number of chunks to retrieve
             return_format: Format of response ('text', 'json', 'markdown')
+            conversation_history: Previous conversation messages for context
             
         Returns:
             Dictionary with answer and metadata
@@ -396,11 +398,12 @@ class MultilingualRAG:
         
         logger.info(f"Retrieved {len(retrieved_chunks)} relevant chunks")
         
-        # Generate answer
+        # Generate answer with conversation context
         answer = self.answer_generator.generate_answer(
             query=question,
             retrieved_chunks=retrieved_chunks,
-            language=language
+            language=language,
+            conversation_history=conversation_history or []
         )
         
         # Format response
@@ -419,6 +422,74 @@ class MultilingualRAG:
             "language": language,
             "num_sources": len(answer.sources)
         }
+    
+    def query_stream(
+        self,
+        question: str,
+        language: str = None,
+        top_k: int = None,
+        conversation_history: List[Dict[str, str]] = None
+    ):
+        """
+        Query the RAG system with streaming response.
+        
+        Args:
+            question: User's question
+            language: Response language ('en', 'ar', or None for auto-detect)
+            top_k: Number of chunks to retrieve
+            conversation_history: Previous conversation messages for context
+            
+        Yields:
+            Tuples of (chunk_text, sources) where sources is sent only once at the beginning
+        """
+        logger.info(f"Processing streaming query: {question}")
+        
+        # Normalize language parameter
+        if language == "Auto":
+            language = None
+        
+        # Auto-detect language if not specified
+        if language is None:
+            language = self._detect_query_language(question)
+        
+        # Map full names to codes
+        language_map = {"English": "en", "Arabic": "ar"}
+        language = language_map.get(language, language)
+        
+        # Retrieve relevant chunks
+        retrieved_chunks = self.retriever.retrieve(
+            query=question,
+            top_k=top_k,
+            language=language
+        )
+        
+        logger.info(f"Retrieved {len(retrieved_chunks)} relevant chunks")
+        
+        # Prepare sources for the client (sent once at the beginning)
+        sources = []
+        for idx, (chunk, score) in enumerate(retrieved_chunks, 1):
+            metadata = chunk.metadata or {}
+            source = {
+                "id": idx,
+                "text": chunk.text[:300] + "..." if len(chunk.text) > 300 else chunk.text,
+                "score": float(score),
+                "doc_id": chunk.doc_id,
+                "source_file": metadata.get("file_name", metadata.get("source", "Unknown")),
+                "page": metadata.get("page_number", metadata.get("page")),
+                "chunk_index": metadata.get("chunk_index", idx - 1),
+                "language": metadata.get("language", "unknown")
+            }
+            sources.append(source)
+        
+        # Generate streaming answer with conversation context
+        for text_chunk in self.answer_generator.generate_answer_stream(
+            query=question,
+            retrieved_chunks=retrieved_chunks,
+            language=language,
+            conversation_history=conversation_history or []
+        ):
+            yield text_chunk, sources if sources else []
+            sources = []  # Only send sources once
     
     def batch_query(
         self,

@@ -1,10 +1,15 @@
 """Gradio frontend for the Multilingual RAG system."""
 
 import os
+import json
+import logging
+import time
 import gradio as gr
 import requests
 from pathlib import Path
 from typing import List, Tuple, Optional
+
+logger = logging.getLogger(__name__)
 
 
 class RAGInterface:
@@ -14,6 +19,7 @@ class RAGInterface:
         """Initialize the RAG interface."""
         self.backend_url = backend_url
         self.current_chunking_strategy = "structural"
+        self.current_session_id = None  # Track current session
         
     def check_backend_health(self) -> bool:
         """Check if backend is available."""
@@ -21,6 +27,97 @@ class RAGInterface:
             response = requests.get(f"{self.backend_url}/health", timeout=2)
             return response.status_code == 200
         except:
+            return False
+    
+    def create_new_session(self):
+        """Create a new chat session."""
+        try:
+            response = requests.post(
+                f"{self.backend_url}/sessions",
+                json={"title": None},
+                timeout=10
+            )
+            if response.status_code == 200:
+                data = response.json()
+                self.current_session_id = data["session_id"]
+                return self.current_session_id, []  # Return session_id and empty history
+            else:
+                logger.error(f"Failed to create session: {response.text}")
+                return None, []
+        except Exception as e:
+            logger.error(f"Error creating session: {e}")
+            return None, []
+    
+    def load_session(self, session_id: str):
+        """Load an existing chat session."""
+        try:
+            response = requests.get(
+                f"{self.backend_url}/sessions/{session_id}",
+                timeout=10
+            )
+            if response.status_code == 200:
+                data = response.json()
+                self.current_session_id = session_id
+                
+                # Convert messages to Gradio chat format (messages format)
+                history = []
+                messages = data.get("messages", [])
+                
+                # Debug log
+                logger.info(f"Loading session {session_id}: {len(messages)} messages")
+                
+                for msg in messages:
+                    history.append({
+                        "role": msg["role"],
+                        "content": msg["content"]
+                    })
+                    logger.info(f"Added message: role={msg['role']}, content_length={len(msg['content'])}")
+                
+                return history, data.get("title", "Untitled")
+            else:
+                logger.error(f"Failed to load session: {response.text}")
+                return [], "Error loading session"
+        except Exception as e:
+            logger.error(f"Error loading session: {e}")
+            return [], "Error loading session"
+    
+    def list_sessions(self):
+        """List all chat sessions."""
+        try:
+            response = requests.get(
+                f"{self.backend_url}/sessions",
+                timeout=10
+            )
+            if response.status_code == 200:
+                data = response.json()
+                sessions = data.get("sessions", [])
+                # Return list of tuples: (display_name, session_id)
+                return [(f"{s.get('title', 'Untitled')} ({s.get('message_count', 0)} msgs)", 
+                        s.get('session_id')) 
+                        for s in sessions]
+            else:
+                logger.error(f"Failed to list sessions: {response.text}")
+                return []
+        except Exception as e:
+            logger.error(f"Error listing sessions: {e}")
+            return []
+    
+    def delete_session(self, session_id: str):
+        """Delete a chat session."""
+        try:
+            response = requests.delete(
+                f"{self.backend_url}/sessions/{session_id}",
+                timeout=10
+            )
+            if response.status_code == 200:
+                if self.current_session_id == session_id:
+                    self.current_session_id = None
+                return True
+            else:
+                logger.error(f"Failed to delete session: {response.text}")
+                return False
+        except Exception as e:
+            logger.error(f"Error deleting session: {e}")
             return False
     
     def upload_document(
@@ -92,9 +189,9 @@ class RAGInterface:
         history: List[Tuple[str, str]],
         language: str,
         top_k: int,
-    ) -> str:
+    ):
         """
-        Process a query through the RAG system.
+        Process a query through the RAG system with streaming.
         
         Args:
             message: User's question
@@ -102,81 +199,124 @@ class RAGInterface:
             language: Language selection
             top_k: Number of chunks to retrieve
             
-        Returns:
-            Generated answer with citations
+        Yields:
+            Generated answer chunks with citations (for streaming display)
         """
         if not message.strip():
-            return "⚠️ Please enter a question."
+            yield "⚠️ Please enter a question."
+            return
         
         # Check backend health
         if not self.check_backend_health():
-            return "❌ Backend is not running!\n\nPlease start the backend server first:\n  python run_backend.py"
+            yield "❌ Backend is not running!\n\nPlease start the backend server first:\n  python run_backend.py"
+            return
         
         try:
-            # Query backend API
+            # Log which session we're querying with
+            logger.info(f"Querying with session_id: {self.current_session_id}")
+            logger.info(f"Question: {message[:50]}...")
+            
+            # Query backend API with streaming
             response = requests.post(
-                f"{self.backend_url}/query",
+                f"{self.backend_url}/query/stream",
                 json={
                     "question": message,
                     "language": language.lower(),
-                    "top_k": top_k
+                    "top_k": top_k,
+                    "session_id": self.current_session_id
                 },
-                timeout=60
+                timeout=120,
+                stream=True,
+                headers={'Accept': 'text/event-stream'}
             )
             
             if response.status_code != 200:
-                error = response.json().get('detail', 'Unknown error')
-                return f"❌ Error: {error}"
+                error_text = response.text
+                try:
+                    error = response.json().get('detail', 'Unknown error')
+                except:
+                    error = error_text
+                yield f"❌ Error: {error}"
+                return
             
-            result = response.json()
-            
-            # Format response with enhanced citations
-            answer = result["answer"]
-            chunks = result.get("retrieved_chunks", [])
-            
-            # Extract sources from chunks
+            # Process streaming response
+            accumulated_answer = ""
             sources = []
-            for chunk in chunks:
-                metadata = chunk.get("metadata", {})
-                sources.append({
-                    "source_file": metadata.get("source", "Unknown"),
-                    "page": metadata.get("page"),
-                    "score": chunk.get("similarity", 0),
-                    "text": chunk.get("text", "")
-                })
+            chunk_count = 0
             
-            # Replace generic [Source N] with inline citations
-            for i, source_info in enumerate(sources, 1):
-                source_file = Path(source_info.get("source_file", "Unknown")).stem
-                page_info = f", p.{source_info.get('page')}" if source_info.get('page') else ""
-                inline_citation = f"[{source_file}{page_info}]"
-                answer = answer.replace(f"[Source {i}]", inline_citation)
-            
-            # Add collapsible detailed sources section
-            if sources:
-                answer += "\n\n---\n\n"
-                answer += "<details>\n"
-                answer += f"<summary><b>📚 View Sources & References ({len(sources)} sources)</b></summary>\n\n"
-                
-                for i, source_info in enumerate(sources, 1):
-                    source_file = source_info.get("source_file", "Unknown")
-                    page = source_info.get("page")
-                    score = source_info.get("score", 0)
-                    excerpt = source_info.get("text", "")
-                    
-                    # Each source in a nested collapsible
-                    answer += f"<details>\n"
-                    answer += f"<summary><b>[{i}] 📄 {Path(source_file).name}</b>"
-                    if page:
-                        answer += f" • Page {page}"
-                    answer += f" • Relevance: {score:.1%}</summary>\n\n"
-                    answer += f"**Excerpt:**\n\n"
-                    answer += f"> {excerpt}\n\n"
-                    answer += f"</details>\n\n"
-                
-                answer += "</details>"
-            
-            return answer
+            for line in response.iter_lines(decode_unicode=True, delimiter='\n'):
+                if line and line.strip():
+                    if line.startswith('data: '):
+                        data_str = line[6:]  # Remove 'data: ' prefix
+                        try:
+                            data = json.loads(data_str)
+                            
+                            if data.get('type') == 'metadata':
+                                # Store sources for later
+                                sources = data.get('sources', [])
+                                logger.info(f"Received metadata with {len(sources)} sources")
+                            
+                            elif data.get('type') == 'content':
+                                # Accumulate and yield text chunks
+                                text_chunk = data.get('text', '')
+                                accumulated_answer += text_chunk
+                                chunk_count += 1
+                                
+                                # Yield every chunk for real-time streaming
+                                display_answer = accumulated_answer
+                                for i, source_info in enumerate(sources, 1):
+                                    metadata = source_info.get("metadata", {})
+                                    source_file = Path(metadata.get("source", "Unknown")).stem
+                                    page = metadata.get("page")
+                                    page_info = f", p.{page}" if page else ""
+                                    inline_citation = f"[{source_file}{page_info}]"
+                                    display_answer = display_answer.replace(f"[Source {i}]", inline_citation)
+                                
+                                logger.debug(f"Yielding chunk {chunk_count}, total length: {len(display_answer)}")
+                                yield display_answer
+                                time.sleep(0.01)  # Small delay to prevent buffering
+                            
+                            elif data.get('type') == 'done':
+                                logger.info(f"Stream completed, received {chunk_count} chunks")
+                                # Add collapsible sources at the end
+                                if sources:
+                                    # Replace citations one final time
+                                    final_answer = accumulated_answer
+                                    for i, source_info in enumerate(sources, 1):
+                                        metadata = source_info.get("metadata", {})
+                                        source_file = Path(metadata.get("source", "Unknown")).stem
+                                        page = metadata.get("page")
+                                        page_info = f", p.{page}" if page else ""
+                                        inline_citation = f"[{source_file}{page_info}]"
+                                        final_answer = final_answer.replace(f"[Source {i}]", inline_citation)
+                                    
+                                    final_answer += "\n\n---\n\n"
+                                    final_answer += "<details>\n"
+                                    final_answer += f"<summary><b>📚 View Sources & References ({len(sources)} sources)</b></summary>\n\n"
+                                    
+                                    for i, source_info in enumerate(sources, 1):
+                                        metadata = source_info.get("metadata", {})
+                                        source_file = metadata.get("source", "Unknown")
+                                        page = metadata.get("page")
+                                        score = source_info.get("similarity", 0)
+                                        excerpt = source_info.get("text", "")
+                                        
+                                        final_answer += f"<details>\n"
+                                        final_answer += f"<summary><b>[{i}] 📄 {Path(source_file).name}</b>"
+                                        if page:
+                                            final_answer += f" • Page {page}"
+                                        final_answer += f" • Relevance: {score:.1%}</summary>\n\n"
+                                        final_answer += f"**Excerpt:**\n\n"
+                                        final_answer += f"> {excerpt}\n\n"
+                                        final_answer += f"</details>\n\n"
+                                    
+                                    final_answer += "</details>"
+                                    yield final_answer
+                                break
+                        
+                        except json.JSONDecodeError as e:
+                            logger.warning(f"Failed to parse streaming data: {data_str[:100]}")
+                            continue
             
         except requests.exceptions.ConnectionError:
             return "❌ Cannot connect to backend!\n\nPlease start the backend server first:\n  python run_backend.py"
@@ -279,17 +419,49 @@ def create_interface() -> gr.Blocks:
             - 🌍 Multilingual: English + Arabic
             - 🔧 Multiple chunking strategies (structural, legal, recursive, fixed)
             - 📚 Automatic citation of sources
+            - 💾 Persistent chat sessions with conversation memory
             """
         )
         
         with gr.Tabs():
-            # Chat Tab
+            # Chat Tab with Session Management
             with gr.Tab("💬 Chat"):
                 with gr.Row():
+                    # Left sidebar for sessions (collapsible)
+                    with gr.Column(scale=1, min_width=280):
+                        with gr.Accordion("💬 Chat Sessions", open=True):
+                            new_session_btn = gr.Button("➕ New Chat", variant="primary", size="lg")
+                            refresh_sessions_btn = gr.Button("🔄 Refresh", size="sm")
+                            
+                            gr.Markdown("---\n**📚 Your Sessions**")
+                            
+                            # Session list as Radio buttons (clickable list)
+                            session_radio = gr.Radio(
+                                choices=[],
+                                label="",
+                                interactive=True,
+                                show_label=False
+                            )
+                            
+                            gr.Markdown("---")
+                            
+                            delete_session_btn = gr.Button("🗑️ Delete Selected", variant="stop", size="sm")
+                            
+                            gr.Markdown("---")
+                            
+                            session_status = gr.Textbox(
+                                label="📊 Status",
+                                lines=5,
+                                value="No active session\n\nClick 'New Chat' to start!",
+                                interactive=False,
+                                show_label=True
+                            )
+                    
+                    # Main chat area (must be in same Row)
                     with gr.Column(scale=3):
                         chatbot = gr.Chatbot(
-                            height=500,
-                            placeholder="Upload documents and ask questions...",
+                            height=550,
+                            placeholder="👋 Welcome! Start a new chat or load an existing session from the sidebar.",
                             show_label=False,
                             sanitize_html=False,
                         )
@@ -308,20 +480,110 @@ def create_interface() -> gr.Blocks:
                                 label="Chunks to Retrieve",
                                 scale=1,
                             )
+                        
+                        # Examples: [message, language, top_k]
+                        example_questions = [
+                            ["What is artificial intelligence?", "Auto", 5],
+                            ["Explain machine learning in simple terms", "Auto", 5],
+                            ["ما هو الذكاء الاصطناعي؟", "Auto", 5],
+                            ["اشرح التعلم الآلي بطريقة بسيطة", "Auto", 5],
+                        ]
+                        
+                        # Note: Gradio ChatInterface may buffer generator responses
+                        # For true real-time streaming, the generator must yield frequently
+                        chat_interface = gr.ChatInterface(
+                            fn=interface.query_rag,
+                            chatbot=chatbot,
+                            additional_inputs=[language, top_k],
+                            examples=example_questions,
+                        )
                 
-                # Examples: [message, language, top_k]
-                example_questions = [
-                    ["What is artificial intelligence?", "Auto", 5],
-                    ["Explain machine learning in simple terms", "Auto", 5],
-                    ["ما هو الذكاء الاصطناعي؟", "Auto", 5],
-                    ["اشرح التعلم الآلي بطريقة بسيطة", "Auto", 5],
-                ]
+                # Session management event handlers
+                def create_new_session_handler():
+                    session_id, history = interface.create_new_session()
+                    if session_id:
+                        sessions = interface.list_sessions()
+                        logger.info(f"Created new session: {session_id}, current_session_id is now: {interface.current_session_id}")
+                        # Return None to clear ChatInterface history completely
+                        return (
+                            None,  # Clear chatbot by returning None
+                            f"✅ New session created!\n🆔 {session_id[:16]}...\n\n💡 Start chatting below",
+                            gr.update(choices=sessions, value=session_id),  # Update radio with new session selected
+                        )
+                    else:
+                        return None, "❌ Failed to create session\n\n⚠️ Check if backend is running", gr.update()
                 
-                chat_interface = gr.ChatInterface(
-                    fn=interface.query_rag,
-                    chatbot=chatbot,
-                    additional_inputs=[language, top_k],
-                    examples=example_questions,
+                def refresh_sessions_handler():
+                    sessions = interface.list_sessions()
+                    current_session = interface.current_session_id
+                    return gr.update(choices=sessions, value=current_session)
+                
+                def load_session_from_radio(selected_value):
+                    """Auto-load session when clicked in radio list - only sets session_id."""
+                    if not selected_value:
+                        return "⚠️ No session selected"
+                    
+                    # selected_value is a tuple (display_name, session_id) from Radio choices
+                    session_id = selected_value[1] if isinstance(selected_value, tuple) else selected_value
+                    
+                    logger.info(f"Activating session: {session_id}")
+                    history, title = interface.load_session(session_id)
+                    logger.info(f"Session activated: {session_id}, current_session_id is now: {interface.current_session_id}")
+                    logger.info(f"Session has {len(history)} messages")
+                    
+                    if title == "Error loading session":
+                        return f"❌ Failed to load session\n🆔 {session_id[:16]}..."
+                    
+                    # Only return status - don't modify chatbot to avoid conflict with ChatInterface
+                    return f"✅ Session activated: {title}\n📊 {len(history)} messages in history\n🆔 {session_id[:16]}...\n\n💡 Click 'View Full History' to see old messages"
+                
+                def delete_session_handler(selected_value):
+                    if not selected_value:
+                        return "⚠️ No session selected", gr.update()
+                    
+                    # selected_value is a tuple (display_name, session_id) from Radio choices
+                    # We need to extract just the session_id
+                    session_id = selected_value[1] if isinstance(selected_value, tuple) else selected_value
+                    
+                    logger.info(f"Attempting to delete session: {session_id}")
+                    success = interface.delete_session(session_id)
+                    if success:
+                        sessions = interface.list_sessions()
+                        return (
+                            f"✅ Session deleted\n🆔 {session_id[:16]}...",
+                            gr.update(choices=sessions, value=None)
+                        )
+                    else:
+                        return "❌ Failed to delete session", gr.update()
+                
+                # Connect event handlers
+                new_session_btn.click(
+                    fn=create_new_session_handler,
+                    outputs=[chatbot, session_status, session_radio]
+                )
+                
+                refresh_sessions_btn.click(
+                    fn=refresh_sessions_handler,
+                    outputs=[session_radio]
+                )
+                
+                # Auto-load when session is selected from radio
+                session_radio.change(
+                    fn=load_session_from_radio,
+                    inputs=[session_radio],
+                    outputs=[session_status]
+                )
+                
+                delete_session_btn.click(
+                    fn=delete_session_handler,
+                    inputs=[session_radio],
+                    outputs=[session_status, session_radio]
+                )
+                
+                # Auto-refresh sessions on load
+                demo.load(
+                    fn=refresh_sessions_handler,
+                    outputs=[session_radio]
                 )
             
             # Upload Tab
@@ -397,6 +659,7 @@ def create_interface() -> gr.Blocks:
             - Embedding Model: `intfloat/multilingual-e5-large`
             - LLM: `Google Gemini 2.5 Flash`
             - Vector Store: `ChromaDB`
+            - 💾 **Persistent Sessions**: Chat history saved across restarts
             """
         )
     
