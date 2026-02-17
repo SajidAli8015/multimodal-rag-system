@@ -252,6 +252,7 @@ class StructuralChunker(BaseChunker):
         
         # Update chunk IDs and add section title
         for i, chunk in enumerate(sub_chunks):
+            chunk.doc_id = doc_id  # IMPORTANT: keep doc_id stable
             chunk.chunk_id = f"{doc_id}_chunk_{start_idx + i}"
             chunk.metadata["section_title"] = section_title
             chunk.metadata["chunk_index"] = start_idx + i
@@ -499,6 +500,7 @@ class LegalDocumentChunker(BaseChunker):
         
         # Update with article context
         for i, chunk in enumerate(sub_chunks):
+            chunk.doc_id = doc_id  # IMPORTANT: keep doc_id stable
             chunk.chunk_id = f"{doc_id}_chunk_{start_idx + i}"
             chunk.metadata.update({
                 "chunk_index": start_idx + i,
