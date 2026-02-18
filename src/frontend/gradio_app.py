@@ -29,24 +29,24 @@ class RAGInterface:
         except:
             return False
     
-    def create_new_session(self):
+    def create_new_session(self, title: str = None):
         """Create a new chat session."""
         try:
             response = requests.post(
                 f"{self.backend_url}/sessions",
-                json={"title": None},
+                json={"title": title},
                 timeout=10
             )
             if response.status_code == 200:
                 data = response.json()
                 self.current_session_id = data["session_id"]
-                return self.current_session_id, []  # Return session_id and empty history
+                return self.current_session_id
             else:
                 logger.error(f"Failed to create session: {response.text}")
-                return None, []
+                return None
         except Exception as e:
             logger.error(f"Error creating session: {e}")
-            return None, []
+            return None
     
     def load_session(self, session_id: str):
         """Load an existing chat session."""
@@ -191,7 +191,7 @@ class RAGInterface:
         top_k: int,
     ):
         """
-        Process a query through the RAG system with streaming.
+        Process a query through the RAG system with WebSocket streaming.
         
         Args:
             message: User's question
@@ -211,117 +211,139 @@ class RAGInterface:
             yield "❌ Backend is not running!\n\nPlease start the backend server first:\n  python run_backend.py"
             return
         
+        # Auto-create a session if none exists
+        if not self.current_session_id:
+            session_title = message[:50] + "..." if len(message) > 50 else message
+            new_session_id = self.create_new_session(session_title)
+            if new_session_id:
+                logger.info(f"Auto-created session: {new_session_id}")
+            else:
+                logger.warning("Failed to auto-create session, messages won't be saved")
+        
         try:
             # Log which session we're querying with
             logger.info(f"Querying with session_id: {self.current_session_id}")
             logger.info(f"Question: {message[:50]}...")
             
-            # Query backend API with streaming
-            response = requests.post(
-                f"{self.backend_url}/query/stream",
-                json={
+            # Use WebSocket for streaming
+            import websocket
+            import json
+            import threading
+            from queue import Queue, Empty
+            
+            # Convert backend URL from http to ws
+            ws_url = self.backend_url.replace("http://", "ws://").replace("https://", "wss://")
+            ws_url = f"{ws_url}/ws/query"
+            
+            # Queue to pass messages from WebSocket thread to generator
+            message_queue = Queue()
+            accumulated_answer = ""
+            sources = []
+            
+            def on_message(ws, raw_message):
+                try:
+                    data = json.loads(raw_message)
+                    message_queue.put(data)
+                except Exception as e:
+                    logger.error(f"Error processing message: {e}")
+                    message_queue.put({"type": "error", "message": str(e)})
+            
+            def on_error(ws, error):
+                logger.error(f"WebSocket error: {error}")
+                message_queue.put({"type": "error", "message": str(error)})
+            
+            def on_close(ws, close_status_code, close_msg):
+                logger.info("WebSocket connection closed")
+                message_queue.put({"type": "close"})
+            
+            def on_open(ws):
+                # Send query request
+                request_data = {
                     "question": message,
                     "language": language.lower(),
                     "top_k": top_k,
                     "session_id": self.current_session_id
-                },
-                timeout=120,
-                stream=True,
-                headers={'Accept': 'text/event-stream'}
+                }
+                ws.send(json.dumps(request_data))
+            
+            # Create WebSocket connection
+            ws = websocket.WebSocketApp(
+                ws_url,
+                on_open=on_open,
+                on_message=on_message,
+                on_error=on_error,
+                on_close=on_close
             )
             
-            if response.status_code != 200:
-                error_text = response.text
+            # Run WebSocket in a separate thread
+            ws_thread = threading.Thread(target=ws.run_forever)
+            ws_thread.daemon = True
+            ws_thread.start()
+            
+            # Stream response to UI by processing queue
+            stream_complete = False
+            while not stream_complete:
                 try:
-                    error = response.json().get('detail', 'Unknown error')
-                except:
-                    error = error_text
-                yield f"❌ Error: {error}"
-                return
+                    # Get message from queue with timeout
+                    data = message_queue.get(timeout=0.1)
+                    
+                    if data.get('type') == 'metadata':
+                        sources = data.get('sources', [])
+                        logger.info(f"Received metadata with {len(sources)} sources")
+                    
+                    elif data.get('type') == 'content':
+                        text_chunk = data.get('text', '')
+                        accumulated_answer += text_chunk
+                        # Yield immediately for streaming effect
+                        yield accumulated_answer
+                    
+                    elif data.get('type') == 'done':
+                        logger.info("Stream completed")
+                        stream_complete = True
+                    
+                    elif data.get('type') == 'error':
+                        error_message = data.get('message', 'Unknown error')
+                        yield f"❌ Error: {error_message}"
+                        return
+                    
+                    elif data.get('type') == 'close':
+                        stream_complete = True
+                
+                except Empty:
+                    # Continue waiting for messages
+                    continue
             
-            # Process streaming response
-            accumulated_answer = ""
-            sources = []
-            chunk_count = 0
+            # Add final response with collapsible citations
+            if sources:
+                final_answer = accumulated_answer
+                final_answer += "\n\n---\n\n"
+                final_answer += "<details>\n"
+                final_answer += f"<summary><b>📚 View Sources & References ({len(sources)} sources)</b></summary>\n\n"
+                
+                for i, source_info in enumerate(sources, 1):
+                    metadata = source_info.get("metadata", {})
+                    source_file = metadata.get("source", "Unknown")
+                    page = metadata.get("page")
+                    score = source_info.get("similarity", 0)
+                    excerpt = source_info.get("text", "")
+                    
+                    final_answer += f"<details>\n"
+                    final_answer += f"<summary><b>[{i}] 📄 {Path(source_file).name}</b>"
+                    if page:
+                        final_answer += f" • Page {page}"
+                    final_answer += f" • Relevance: {score:.1%}</summary>\n\n"
+                    final_answer += f"**Excerpt:**\n\n"
+                    final_answer += f"> {excerpt}\n\n"
+                    final_answer += f"</details>\n\n"
+                
+                final_answer += "</details>"
+                yield final_answer
             
-            for line in response.iter_lines(decode_unicode=True, delimiter='\n'):
-                if line and line.strip():
-                    if line.startswith('data: '):
-                        data_str = line[6:]  # Remove 'data: ' prefix
-                        try:
-                            data = json.loads(data_str)
-                            
-                            if data.get('type') == 'metadata':
-                                # Store sources for later
-                                sources = data.get('sources', [])
-                                logger.info(f"Received metadata with {len(sources)} sources")
-                            
-                            elif data.get('type') == 'content':
-                                # Accumulate and yield text chunks
-                                text_chunk = data.get('text', '')
-                                accumulated_answer += text_chunk
-                                chunk_count += 1
-                                
-                                # Yield every chunk for real-time streaming
-                                display_answer = accumulated_answer
-                                for i, source_info in enumerate(sources, 1):
-                                    metadata = source_info.get("metadata", {})
-                                    source_file = Path(metadata.get("source", "Unknown")).stem
-                                    page = metadata.get("page")
-                                    page_info = f", p.{page}" if page else ""
-                                    inline_citation = f"[{source_file}{page_info}]"
-                                    display_answer = display_answer.replace(f"[Source {i}]", inline_citation)
-                                
-                                logger.debug(f"Yielding chunk {chunk_count}, total length: {len(display_answer)}")
-                                yield display_answer
-                                time.sleep(0.01)  # Small delay to prevent buffering
-                            
-                            elif data.get('type') == 'done':
-                                logger.info(f"Stream completed, received {chunk_count} chunks")
-                                # Add collapsible sources at the end
-                                if sources:
-                                    # Replace citations one final time
-                                    final_answer = accumulated_answer
-                                    for i, source_info in enumerate(sources, 1):
-                                        metadata = source_info.get("metadata", {})
-                                        source_file = Path(metadata.get("source", "Unknown")).stem
-                                        page = metadata.get("page")
-                                        page_info = f", p.{page}" if page else ""
-                                        inline_citation = f"[{source_file}{page_info}]"
-                                        final_answer = final_answer.replace(f"[Source {i}]", inline_citation)
-                                    
-                                    final_answer += "\n\n---\n\n"
-                                    final_answer += "<details>\n"
-                                    final_answer += f"<summary><b>📚 View Sources & References ({len(sources)} sources)</b></summary>\n\n"
-                                    
-                                    for i, source_info in enumerate(sources, 1):
-                                        metadata = source_info.get("metadata", {})
-                                        source_file = metadata.get("source", "Unknown")
-                                        page = metadata.get("page")
-                                        score = source_info.get("similarity", 0)
-                                        excerpt = source_info.get("text", "")
-                                        
-                                        final_answer += f"<details>\n"
-                                        final_answer += f"<summary><b>[{i}] 📄 {Path(source_file).name}</b>"
-                                        if page:
-                                            final_answer += f" • Page {page}"
-                                        final_answer += f" • Relevance: {score:.1%}</summary>\n\n"
-                                        final_answer += f"**Excerpt:**\n\n"
-                                        final_answer += f"> {excerpt}\n\n"
-                                        final_answer += f"</details>\n\n"
-                                    
-                                    final_answer += "</details>"
-                                    yield final_answer
-                                break
-                        
-                        except json.JSONDecodeError as e:
-                            logger.warning(f"Failed to parse streaming data: {data_str[:100]}")
-                            continue
-            
-        except requests.exceptions.ConnectionError:
-            return "❌ Cannot connect to backend!\n\nPlease start the backend server first:\n  python run_backend.py"
+        except ImportError:
+            yield "❌ WebSocket library not installed. Install with: pip install websocket-client"
+            return
         except Exception as e:
-            return f"❌ Error: {str(e)}"
+            yield f"❌ Error: {str(e)}"
     
     def list_documents(self) -> str:
         """
@@ -445,6 +467,7 @@ def create_interface() -> gr.Blocks:
                             
                             gr.Markdown("---")
                             
+                            view_history_btn = gr.Button("📜 View Full History", size="sm", variant="secondary")
                             delete_session_btn = gr.Button("🗑️ Delete Selected", variant="stop", size="sm")
                             
                             gr.Markdown("---")
@@ -500,7 +523,7 @@ def create_interface() -> gr.Blocks:
                 
                 # Session management event handlers
                 def create_new_session_handler():
-                    session_id, history = interface.create_new_session()
+                    session_id = interface.create_new_session()
                     if session_id:
                         sessions = interface.list_sessions()
                         logger.info(f"Created new session: {session_id}, current_session_id is now: {interface.current_session_id}")
@@ -537,6 +560,77 @@ def create_interface() -> gr.Blocks:
                     # Only return status - don't modify chatbot to avoid conflict with ChatInterface
                     return f"✅ Session activated: {title}\n📊 {len(history)} messages in history\n🆔 {session_id[:16]}...\n\n💡 Click 'View Full History' to see old messages"
                 
+                def view_history_handler():
+                    """Load full history into chatbot for viewing with citations."""
+                    if not interface.current_session_id:
+                        return None, "⚠️ No session active. Please select a session first."
+                    
+                    # Get full session data including sources
+                    try:
+                        response = requests.get(
+                            f"{interface.backend_url}/sessions/{interface.current_session_id}",
+                            timeout=10
+                        )
+                        if response.status_code != 200:
+                            return None, "❌ Failed to load session"
+                        
+                        session_data = response.json()
+                        messages = session_data.get("messages", [])
+                        title = session_data.get("title", "Untitled")
+                        
+                        logger.info(f"Viewing history for session: {interface.current_session_id}, {len(messages)} messages")
+                        
+                        if not messages:
+                            return (
+                                None,
+                                f"📭 No messages in this session yet\n🆔 {interface.current_session_id[:16]}..."
+                            )
+                        
+                        # Format messages with citations for display
+                        formatted_history = []
+                        for msg in messages:
+                            formatted_msg = {
+                                "role": msg["role"],
+                                "content": msg["content"]
+                            }
+                            
+                            # Add collapsible citations for assistant messages
+                            if msg["role"] == "assistant" and msg.get("sources"):
+                                sources = msg["sources"]
+                                content = msg["content"]
+                                
+                                # Add collapsible sources
+                                content += "\n\n---\n\n"
+                                content += "<details>\n"
+                                content += f"<summary><b>📚 View Sources & References ({len(sources)} sources)</b></summary>\n\n"
+                                
+                                for i, source in enumerate(sources, 1):
+                                    source_file = source.get("source", "Unknown")
+                                    page = source.get("page")
+                                    text_excerpt = source.get("text", "")[:200]
+                                    
+                                    content += f"<details>\n"
+                                    content += f"<summary><b>[{i}] 📄 {Path(source_file).name}</b>"
+                                    if page:
+                                        content += f" • Page {page}"
+                                    content += f"</summary>\n\n"
+                                    content += f"**Excerpt:**\n\n"
+                                    content += f"> {text_excerpt}...\n\n"
+                                    content += f"</details>\n\n"
+                                
+                                content += "</details>"
+                                formatted_msg["content"] = content
+                            
+                            formatted_history.append(formatted_msg)
+                        
+                        return (
+                            formatted_history,
+                            f"📜 Viewing history: {title}\n📊 {len(messages)} messages\n🆔 {interface.current_session_id[:16]}..."
+                        )
+                    except Exception as e:
+                        logger.error(f"Error loading history: {e}")
+                        return None, f"❌ Error loading history: {str(e)}"
+                
                 def delete_session_handler(selected_value):
                     if not selected_value:
                         return "⚠️ No session selected", gr.update()
@@ -572,6 +666,12 @@ def create_interface() -> gr.Blocks:
                     fn=load_session_from_radio,
                     inputs=[session_radio],
                     outputs=[session_status]
+                )
+                
+                # View full history button
+                view_history_btn.click(
+                    fn=view_history_handler,
+                    outputs=[chatbot, session_status]
                 )
                 
                 delete_session_btn.click(

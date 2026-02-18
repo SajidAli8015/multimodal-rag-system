@@ -3,12 +3,16 @@
 import os
 import time
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 import tempfile
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, status
+# Configure logger
+logger = logging.getLogger(__name__)
+
+from fastapi import FastAPI, UploadFile, File, HTTPException, status, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -290,6 +294,185 @@ async def query_rag(request: QueryRequest):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error processing query: {str(e)}",
         )
+
+
+@app.websocket("/ws/query")
+async def websocket_query(websocket: WebSocket):
+    """
+    WebSocket endpoint for streaming RAG queries.
+    
+    Protocol:
+    - Client sends: {"question": str, "language": str, "top_k": int, "session_id": str | null}
+    - Server streams: {"type": "metadata", "sources": [...]}
+    - Server streams: {"type": "content", "text": str}
+    - Server streams: {"type": "done", "session_id": str}
+    - Server sends: {"type": "error", "message": str} on errors
+    """
+    await websocket.accept()
+    
+    try:
+        rag = get_rag_system()
+        manager = get_session_manager()
+        
+        # Receive query request
+        data = await websocket.receive_json()
+        question = data.get("question")
+        language = data.get("language", "en")
+        top_k = data.get("top_k", 5)
+        session_id = data.get("session_id")
+        
+        if not question:
+            await websocket.send_json({
+                "type": "error",
+                "message": "Question is required"
+            })
+            await websocket.close()
+            return
+        
+        # Get conversation history if session_id is provided
+        conversation_history = []
+        if session_id:
+            history = manager.get_conversation_history(session_id, limit=10)
+            conversation_history = [
+                {"role": msg["role"], "content": msg["content"]}
+                for msg in history
+            ]
+        
+        sources_sent = False
+        full_answer = ""
+        sources_for_storage = []
+        
+        # Stream response - run sync generator in executor to not block
+        import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+        
+        # Get the current event loop
+        loop = asyncio.get_event_loop()
+        
+        # Create a queue to pass chunks from sync generator to async handler
+        chunk_queue = asyncio.Queue()
+        
+        def run_query_stream():
+            """Run the synchronous query_stream in a thread."""
+            try:
+                for text_chunk, sources in rag.query_stream(
+                    question=question,
+                    language=language,
+                    top_k=top_k,
+                    conversation_history=conversation_history,
+                ):
+                    # Put chunks in queue for async consumption
+                    asyncio.run_coroutine_threadsafe(
+                        chunk_queue.put(("chunk", text_chunk, sources)),
+                        loop
+                    ).result()
+                # Signal completion
+                asyncio.run_coroutine_threadsafe(
+                    chunk_queue.put(("done", None, None)),
+                    loop
+                ).result()
+            except Exception as e:
+                logger.error(f"Error in query_stream: {e}")
+                asyncio.run_coroutine_threadsafe(
+                    chunk_queue.put(("error", str(e), None)),
+                    loop
+                ).result()
+        
+        # Start the sync generator in a thread
+        executor = ThreadPoolExecutor(max_workers=1)
+        executor.submit(run_query_stream)
+        
+        # Process chunks from queue
+        while True:
+            msg_type, text_chunk, sources = await chunk_queue.get()
+            
+            if msg_type == "error":
+                await websocket.send_json({
+                    "type": "error",
+                    "message": text_chunk
+                })
+                break
+            
+            elif msg_type == "done":
+                break
+            
+            elif msg_type == "chunk":
+                # Send sources once at the beginning
+                if sources and not sources_sent:
+                    retrieved_chunks = []
+                    for source in sources:
+                        retrieved_chunks.append({
+                            "text": source.get("text", ""),
+                            "similarity": source.get("score", 0.0),
+                            "metadata": {
+                                "source": source.get("source_file", "Unknown"),
+                                "page": source.get("page"),
+                                "chunk_id": str(source.get("id", "")),
+                                "chunk_index": source.get("chunk_index", 0),
+                            }
+                        })
+                    
+                    await websocket.send_json({
+                        "type": "metadata",
+                        "sources": retrieved_chunks,
+                        "language": language
+                    })
+                    sources_sent = True
+                    
+                    # Store sources for session
+                    sources_for_storage = [
+                        {
+                            "source": source.get("source_file", "Unknown"),
+                            "page": source.get("page"),
+                            "text": source.get("text", "")[:200],
+                        }
+                        for source in sources
+                    ]
+                
+                # Send text chunks
+                if text_chunk:
+                    full_answer += text_chunk
+                    await websocket.send_json({
+                        "type": "content",
+                        "text": text_chunk
+                    })
+        
+        # Save to session if session_id is provided
+        if session_id:
+            manager.add_message(
+                session_id=session_id,
+                role="user",
+                content=question
+            )
+            manager.add_message(
+                session_id=session_id,
+                role="assistant",
+                content=full_answer,
+                sources=sources_for_storage
+            )
+        
+        # Send completion signal
+        completion_data = {"type": "done"}
+        if session_id:
+            completion_data["session_id"] = session_id
+        await websocket.send_json(completion_data)
+        
+    except WebSocketDisconnect:
+        logger.info("WebSocket client disconnected")
+    except Exception as e:
+        logger.error(f"WebSocket error: {e}")
+        try:
+            await websocket.send_json({
+                "type": "error",
+                "message": str(e)
+            })
+        except:
+            pass
+    finally:
+        try:
+            await websocket.close()
+        except:
+            pass
 
 
 @app.post("/query/stream", tags=["Query"])

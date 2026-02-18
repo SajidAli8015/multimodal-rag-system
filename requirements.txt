@@ -48,9 +48,11 @@ tqdm==4.66.1
 fastapi==0.108.0
 uvicorn[standard]==0.25.0
 python-multipart>=0.0.9  # For file uploads
+websockets>=13.0.0  # For WebSocket streaming (required by google-genai)
 
 # Frontend
 gradio==4.44.0
+websocket-client==1.7.0  # For WebSocket streaming in frontend
 
 # Development
 pytest==7.4.3
