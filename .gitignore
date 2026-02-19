@@ -70,3 +70,4 @@ chroma.sqlite3
 ## cache
 .hf_cache/
 
+echo data/debug/ >> .gitignore
