@@ -79,14 +79,14 @@ class MultilingualRAG:
                 embedding_generator=self.embedding_generator,
                 top_k=settings.top_k_results,
                 similarity_threshold=settings.similarity_threshold
-    )
+            )
         else:
             self.retriever = SemanticRetriever(
                 vector_store=self.vector_store,
                 embedding_generator=self.embedding_generator,
                 top_k=settings.top_k_results,
                 similarity_threshold=settings.similarity_threshold
-    )
+            )
     
         logger.info(f"Retrieval mode: {settings.retrieval_mode}")
         logger.info(f"Retriever class: {type(self.retriever).__name__}")
@@ -214,11 +214,18 @@ class MultilingualRAG:
         if not chunks:
             return []
         
-        # Create and add metadata chunk
+                # Create special chunks
         metadata_chunk = self._create_metadata_chunk(document, chunks)
-        
-        # Generate embeddings for content chunks + metadata chunk
-        all_chunks = chunks + [metadata_chunk]
+        overview_chunk = self._create_overview_chunk(document, chunks)
+
+        special_chunks = [metadata_chunk]
+        if overview_chunk is not None:
+            special_chunks.append(overview_chunk)
+
+        # Generate embeddings for content chunks + special chunks
+        all_chunks = chunks + special_chunks
+
+
         chunk_texts = [chunk.text for chunk in all_chunks]
         embeddings = self.embedding_generator.encode_documents(
             chunk_texts,
@@ -228,7 +235,11 @@ class MultilingualRAG:
         # Add all chunks to vector store
         self.vector_store.add_chunks(all_chunks, embeddings)
         
-        logger.info(f"Indexed {len(chunks)} content chunks + 1 metadata chunk for {document.doc_id}")
+        logger.info(
+            f"Indexed {len(chunks)} content chunks + {len(special_chunks)} special chunks "
+            f"for {document.doc_id}"
+        )
+
         
         return chunks
     
@@ -360,6 +371,177 @@ class MultilingualRAG:
         )
         
         return metadata_chunk
+    
+    def _create_overview_chunk(self, document: Document, chunks: List[TextChunk]) -> Optional[TextChunk]:
+            """
+            Create an LLM-generated, document-level overview chunk (purpose/summary/topics).
+            Approach: try full document first; if too large or LLM fails, fall back to truncated text.
+            """
+            metadata = document.metadata or {}
+            file_name = metadata.get("file_name", metadata.get("source", "unknown"))
+
+            # Prefer full parsed document content
+            doc_text = (document.content or "").strip()
+
+            # Fallback: reconstruct from chunks (rarely needed)
+            if not doc_text:
+                doc_text = "\n\n".join([(c.text or "").strip() for c in chunks if (c.text or "").strip()])
+
+            if not doc_text:
+                return None
+
+            headings = metadata.get("main_sections") or []
+            #language = document.language or metadata.get("language", "en") or "en"
+
+            # Detect language from content (override incorrect defaults)
+            text_for_lang = doc_text[:5000]  # sample for speed
+            arabic_chars = sum(1 for ch in text_for_lang if '\u0600' <= ch <= '\u06FF' or '\u0750' <= ch <= '\u077F' or '\u08A0' <= ch <= '\u08FF')
+            latin_chars = sum(1 for ch in text_for_lang if ('A' <= ch <= 'Z') or ('a' <= ch <= 'z'))
+
+            # If Arabic dominates, treat as Arabic
+            if arabic_chars > 0 and arabic_chars >= max(50, 2 * latin_chars):
+                language = "ar"
+            else:
+                language = "en"
+
+            logger.info(f"[OVERVIEW] Detected language={language} (arabic_chars={arabic_chars}, latin_chars={latin_chars})")
+
+
+            def _call_overview(text: str) -> Dict[str, Any]:
+                return self.answer_generator.generate_document_overview(
+                    doc_id=document.doc_id,
+                    excerpts=[text],
+                    headings=headings,
+                    language=language,
+                )
+
+            # 1) Try full document
+            overview_data: Dict[str, Any] = {}
+
+            logger.info(f"[OVERVIEW] Generating overview for doc_id={document.doc_id}")
+            logger.debug(f"[OVERVIEW] Text length: {len(doc_text)} characters")
+            logger.debug(f"[OVERVIEW] Headings passed: {headings}")
+
+
+            try:
+                overview_data = _call_overview(doc_text)
+                
+                logger.info(f"[OVERVIEW] LLM returned keys: {list(overview_data.keys()) if overview_data else 'EMPTY'}")
+                logger.debug(f"[OVERVIEW] Full overview JSON: {overview_data}")
+
+
+            except Exception as e:
+                logger.warning(f"Overview generation failed for full doc {document.doc_id}: {e}")
+
+            # 2) Fallback: truncate if empty/failed
+            if not overview_data:
+                max_chars = 30000  # can later move to settings/.env
+                truncated = doc_text[:max_chars]
+                try:
+                    overview_data = _call_overview(truncated)
+                    if overview_data:
+                        logger.info(f"Overview generated using truncated text for {document.doc_id} (max_chars={max_chars})")
+                except Exception as e:
+                    logger.warning(f"Overview generation failed even with truncation for {document.doc_id}: {e}")
+                    return None
+
+            if not overview_data:
+                return None
+            
+
+            # ---------------------------------------------------------
+            # DEBUG: Persist overview LLM input/output for inspection
+            # This writes one JSON record per ingested document.
+            # Useful for verifying what the LLM returned.
+            # ---------------------------------------------------------
+            try:
+                import os
+                import json
+                from datetime import datetime
+
+                debug_dir = os.path.join("data", "debug")
+                os.makedirs(debug_dir, exist_ok=True)
+
+                debug_file = os.path.join(debug_dir, "overview_debug.jsonl")
+
+                debug_record = {
+                    "timestamp_utc": datetime.utcnow().isoformat() + "Z",
+                    "doc_id": document.doc_id,
+                    "file_name": file_name,
+                    "language": language,
+                    "input_char_length": len(doc_text),
+                    "headings_passed": headings,
+                    "overview_data": overview_data  # LLM structured JSON output
+                }
+
+                # Append record (one line per document)
+                with open(debug_file, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(debug_record, ensure_ascii=False) + "\n")
+
+                logger.info(f"[OVERVIEW] Debug record saved to {debug_file}")
+
+            except Exception as e:
+                logger.warning(f"[OVERVIEW] Failed to write debug file: {e}")
+            # ---------------------------------------------------------
+
+            # Convert structured JSON -> retrieval-friendly text
+            doc_type = overview_data.get("doc_type", "Not clearly identifiable")
+            purpose = overview_data.get("purpose", "Not clearly identifiable from the provided text")
+            summary = overview_data.get("summary", "Not clearly identifiable from the provided text")
+            key_topics = overview_data.get("key_topics", [])
+            key_entities = overview_data.get("key_entities", [])
+
+            if isinstance(key_topics, str):
+                key_topics = [key_topics]
+            if isinstance(key_entities, str):
+                key_entities = [key_entities]
+
+            parts = [
+                f"DOCUMENT OVERVIEW (LLM-GENERATED) FOR: {file_name}",
+                f"Document ID: {document.doc_id}",
+                f"Document Type: {doc_type}",
+                "",
+                "=== PURPOSE / OBJECTIVE ===",
+                str(purpose).strip(),
+                "",
+                "=== EXECUTIVE SUMMARY ===",
+                str(summary).strip(),
+                "",
+                "=== KEY TOPICS ===",
+            ]
+
+            if key_topics:
+                for i, t in enumerate(key_topics[:12], 1):
+                    parts.append(f"  {i}. {str(t).strip()}")
+            else:
+                parts.append("  Not clearly identifiable from the provided text")
+
+            parts.append("\n=== KEY ENTITIES ===")
+            if key_entities:
+                for i, ent in enumerate(key_entities[:20], 1):
+                    parts.append(f"  {i}. {str(ent).strip()}")
+            else:
+                parts.append("  Not clearly identifiable from the provided text")
+
+            overview_text = "\n".join(parts).strip()
+
+            return TextChunk(
+                text=overview_text,
+                chunk_id=f"{document.doc_id}_OVERVIEW",
+                doc_id=document.doc_id,
+                start_char=0,
+                end_char=len(overview_text),
+                metadata={
+                    **metadata,
+                    "source": document.source,
+                    "language": document.language,
+                    "element_type": "document_overview",
+                    "chunking_strategy": "overview",
+                    "is_overview_chunk": True,
+                    "chunk_index": -2,
+                },
+            )    
+
 
     def query(
         self,

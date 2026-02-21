@@ -70,7 +70,55 @@ Important: Do not make up information. Only use what's in the context.""",
 
 مهم: لا تختلق معلومات. استخدم فقط ما هو موجود في السياق."""
     }
-    
+    OVERVIEW_PROMPTS = {
+    "en": """
+You are analyzing a document.
+
+Based ONLY on the provided excerpts and headings, generate a structured JSON summary.
+
+Return strictly valid JSON with the following keys:
+- "doc_type": What type of document is this? (e.g., report, contract, policy, manual, research paper, etc.)
+- "purpose": What is the main objective or aim of this document?
+- "summary": A concise executive summary (5–8 sentences).
+- "key_topics": A list of 5–10 main topics covered.
+- "key_entities": A list of important entities (organizations, people, systems, laws, etc.) if identifiable.
+
+If information is insufficient, say "Not clearly identifiable from the provided excerpts."
+
+DO NOT hallucinate.
+DO NOT add commentary.
+Return JSON only.
+
+Headings:
+{headings}
+
+Excerpts:
+{excerpts}
+""",
+    "ar": """
+أنت تقوم بتحليل مستند.
+
+بناءً فقط على المقاطع والعناوين المقدمة، قم بإنتاج ملخص منظم بصيغة JSON.
+
+أعد JSON صالح يحتوي على المفاتيح التالية:
+- "doc_type": نوع المستند
+- "purpose": الهدف الرئيسي من المستند
+- "summary": ملخص تنفيذي من 5-8 جمل
+- "key_topics": قائمة بأهم المواضيع
+- "key_entities": الكيانات المهمة إن وجدت
+
+إذا لم تكن المعلومات كافية، اذكر "غير واضح من المقاطع المتاحة".
+
+لا تضف أي تعليق خارج JSON.
+أعد JSON فقط.
+
+العناوين:
+{headings}
+
+المقاطع:
+{excerpts}
+"""
+}
     def __init__(
         self, 
         api_key: str = None,
@@ -202,6 +250,52 @@ Important: Do not make up information. Only use what's in the context.""",
                 "model": self.model_name
             }
         )
+    
+    def generate_document_overview(
+        self,
+        doc_id: str,
+        excerpts: List[str],
+        headings: Optional[List[str]] = None,
+        language: str = "en"
+        ) -> Dict[str, Any]:
+        """
+        Generate a structured document overview using Gemini.
+        Called at ingestion time (once per document).
+        """
+
+        if not excerpts:
+            return {}
+
+        try:
+            prompt_template = self.OVERVIEW_PROMPTS.get(language, self.OVERVIEW_PROMPTS["en"])
+
+            headings_text = "\n".join(headings[:15]) if headings else "None"
+            excerpts_text = "\n\n---\n\n".join(excerpts[:8])
+
+            prompt = prompt_template.format(
+                headings=headings_text,
+                excerpts=excerpts_text
+            )
+
+            response = self.model.generate_content(prompt)
+
+            raw_text = response.text.strip()
+
+            # Try parsing JSON safely
+            try:
+                import json
+                overview_data = json.loads(raw_text)
+            except Exception:
+                # fallback if model wraps JSON in markdown
+                raw_text = raw_text.replace("```json", "").replace("```", "").strip()
+                overview_data = json.loads(raw_text)
+
+            return overview_data
+
+        except Exception as e:
+            print(f"[Overview Generation Error] {e}")
+            return {}
+
     
     def _format_context(self, chunks: List[tuple[TextChunk, float]]) -> str:
         """Format retrieved chunks into context string."""
