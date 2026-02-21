@@ -79,13 +79,14 @@ class PyMuPDFImageExtractor:
     
     def extract_images_as_bytes(self, pdf_path: str) -> List[Tuple[bytes, int, str, dict]]:
         """
-        Extract images as bytes with metadata.
+        Extract images as bytes with metadata and surrounding text context.
         
         Args:
             pdf_path: Path to PDF file
             
         Returns:
             List of tuples: (image_bytes, page_number, image_id, metadata)
+            metadata includes 'page_text' with surrounding context
         """
         images = []
         
@@ -96,6 +97,9 @@ class PyMuPDFImageExtractor:
                 page = doc[page_num]
                 image_list = page.get_images(full=True)
                 
+                # Extract page text for context
+                page_text = page.get_text()
+                
                 for img_index, img_info in enumerate(image_list):
                     try:
                         xref = img_info[0]
@@ -104,14 +108,15 @@ class PyMuPDFImageExtractor:
                         base_image = doc.extract_image(xref)
                         image_bytes = base_image["image"]
                         
-                        # Get metadata
+                        # Get metadata including page text context
                         metadata = {
                             "width": base_image.get("width"),
                             "height": base_image.get("height"),
                             "colorspace": base_image.get("colorspace"),
                             "bpc": base_image.get("bpc"),  # bits per component
                             "ext": base_image.get("ext"),  # extension
-                            "xref": xref
+                            "xref": xref,
+                            "page_text": page_text  # Include full page text for context
                         }
                         
                         image_id = f"page{page_num + 1}_img{img_index + 1}"

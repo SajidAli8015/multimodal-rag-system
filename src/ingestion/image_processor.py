@@ -58,7 +58,8 @@ class ImageProcessor:
         image_data: bytes,
         source_file: str,
         page_number: Optional[int] = None,
-        caption: Optional[str] = None
+        caption: Optional[str] = None,
+        page_context: Optional[str] = None
     ) -> ImageContent:
         """
         Process a single image with Gemini Vision.
@@ -68,6 +69,7 @@ class ImageProcessor:
             source_file: Source document filename
             page_number: Page number where image appears
             caption: Image caption if available
+            page_context: Surrounding text from the page for context
             
         Returns:
             ImageContent with OCR text and description
@@ -81,13 +83,13 @@ class ImageProcessor:
             image_id = f"{Path(source_file).stem}_img_{image_hash}"
             
             # Determine image type and process accordingly
-            image_type = self._classify_image_type(image, caption)
+            image_type = self._classify_image_type(image, caption, page_context)
             
             # Extract text (OCR)
             ocr_text = self._extract_text(image)
             
             # Get visual description
-            description = self._describe_image(image, image_type, caption)
+            description = self._describe_image(image, image_type, caption, page_context)
             
             logger.info(f"Processed image {image_id}: type={image_type}, OCR={len(ocr_text)} chars, desc={len(description)} chars")
             
@@ -111,7 +113,7 @@ class ImageProcessor:
             logger.error(f"Error processing image: {e}")
             raise
     
-    def _classify_image_type(self, image: Image.Image, caption: Optional[str] = None) -> str:
+    def _classify_image_type(self, image: Image.Image, caption: Optional[str] = None, page_context: Optional[str] = None) -> str:
         """
         Classify the type of image using Gemini Vision.
         
@@ -131,9 +133,37 @@ class ImageProcessor:
 - other
 
 Respond with ONLY the category name, nothing else."""
+            
+            # Add document context if available
+            if page_context:
+                # Truncate context to avoid token limits (first 1000 chars)
+                context_snippet = page_context[:1000]
+                prompt = f"""Document context from this page:
+{context_snippet}
+
+---
+
+Classify this image into ONE of these categories:
+- chart (bar chart, line graph, pie chart, etc.)
+- diagram (technical diagram, architecture diagram, flowchart)
+- table (data table, spreadsheet)
+- scanned_text (scanned document page with text)
+- photo (photograph, picture)
+- screenshot (computer screen capture)
+- illustration (drawing, artwork)
+- map (geographic map, floor plan)
+- other
+
+Respond with ONLY the category name, nothing else."""
 
             response = self.model.generate_content([prompt, image])
-            image_type = response.text.strip().lower()
+            
+            # Handle both simple and complex responses
+            try:
+                image_type = response.text.strip().lower()
+            except ValueError:
+                # Complex response, extract from parts
+                image_type = ''.join([part.text for part in response.parts if hasattr(part, 'text')]).strip().lower()
             
             # Validate response
             valid_types = {'chart', 'diagram', 'table', 'scanned_text', 'photo', 'screenshot', 'illustration', 'map', 'other'}
@@ -167,7 +197,13 @@ If there is no text, return an empty response.
 Extracted text:"""
 
             response = self.model.generate_content([prompt, image])
-            text = response.text.strip()
+            
+            # Handle both simple and complex responses
+            try:
+                text = response.text.strip()
+            except ValueError:
+                # Complex response, extract from parts
+                text = ''.join([part.text for part in response.parts if hasattr(part, 'text')]).strip()
             
             return text if text and text.lower() != "none" else ""
             
@@ -175,7 +211,7 @@ Extracted text:"""
             logger.warning(f"OCR extraction failed: {e}")
             return ""
     
-    def _describe_image(self, image: Image.Image, image_type: str, caption: Optional[str] = None) -> str:
+    def _describe_image(self, image: Image.Image, image_type: str, caption: Optional[str] = None, page_context: Optional[str] = None) -> str:
         """
         Generate a detailed description of the image's visual content.
         
@@ -183,6 +219,7 @@ Extracted text:"""
             image: PIL Image object
             image_type: Classified image type
             caption: Optional caption from document
+            page_context: Surrounding text from the page for context
             
         Returns:
             Detailed description
@@ -236,12 +273,29 @@ Note: OCR will handle text extraction separately.""",
             
             prompt = prompts.get(image_type, prompts['other'])
             
+            # Add page context if available (helps Gemini understand technical context)
+            if page_context:
+                # Truncate to reasonable length (first 2000 chars)
+                context_snippet = page_context[:2000]
+                prompt = f"""DOCUMENT CONTEXT (from the same page as this image):
+{context_snippet}
+
+--- Now describe the image shown, considering the above document context ---
+
+{prompt}"""
+            
             # Add caption context if available
             if caption:
                 prompt = f"Caption: {caption}\n\n{prompt}"
             
             response = self.model.generate_content([prompt, image])
-            description = response.text.strip()
+            
+            # Handle both simple and complex responses
+            try:
+                description = response.text.strip()
+            except ValueError:
+                # Complex response, extract from parts
+                description = ''.join([part.text for part in response.parts if hasattr(part, 'text')]).strip()
             
             return description
             

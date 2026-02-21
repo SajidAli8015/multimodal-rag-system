@@ -262,19 +262,13 @@ class DocumentLoader:
             
             documents = [doc]
             
-            # Process images if enabled - check both figure_count AND actual pictures
-            picture_count = len(result.document.pictures) if hasattr(result.document, 'pictures') else 0
-            if self.process_images and self.image_processor and picture_count > 0:
-                logger.info(f"Processing {picture_count} images from {path.name} using Docling...")
-                try:
-                    image_contents = self.image_processor.process_document_images(
-                        docling_result=result,
-                        source_file=path.name
-                    )
-                    
-                    # If Docling didn't extract any images, try PyMuPDF as fallback
-                    if len(image_contents) == 0 and PYMUPDF_AVAILABLE and path.suffix.lower() == '.pdf':
-                        logger.info(f"Docling extracted 0 images, trying PyMuPDF fallback for {path.name}...")
+            # Process images if enabled - use PyMuPDF directly for PDFs
+            image_contents = []
+            if self.process_images and self.image_processor:
+                # For PDFs, use PyMuPDF directly (Docling consistently fails)
+                if PYMUPDF_AVAILABLE and path.suffix.lower() == '.pdf':
+                    logger.info(f"Extracting images from {path.name} using PyMuPDF...")
+                    try:
                         pymupdf_images = extract_images_pymupdf(str(path))
                         
                         if pymupdf_images:
@@ -283,20 +277,29 @@ class DocumentLoader:
                             # Process each PyMuPDF image
                             for image_bytes, page_num, image_id, metadata in pymupdf_images:
                                 try:
+                                    # Extract page text context from metadata
+                                    page_text = metadata.get('page_text', '')
+                                    
                                     img_content = self.image_processor.process_image(
                                         image_data=image_bytes,
                                         source_file=path.name,
                                         page_number=page_num,
-                                        caption=None
+                                        caption=None,
+                                        page_context=page_text
                                     )
                                     image_contents.append(img_content)
                                 except Exception as e:
                                     logger.warning(f"Failed to process PyMuPDF image {image_id}: {e}")
                                     continue
                             
-                            logger.info(f"Successfully processed {len(image_contents)} images with PyMuPDF fallback")
-                    
-                    # Create document chunks for each processed image
+                            logger.info(f"Successfully processed {len(image_contents)} images using PyMuPDF")
+                        else:
+                            logger.info(f"No images found in {path.name}")
+                    except Exception as e:
+                        logger.warning(f"PyMuPDF image extraction failed: {e}")
+                
+                # Create document chunks for each processed image
+                if image_contents:
                     for img_content in image_contents:
                         # Combine OCR text and description
                         combined_content = f"[IMAGE: {img_content.image_type.upper()}]\n\n"
@@ -327,7 +330,7 @@ class DocumentLoader:
                                 'ocr_text_length': len(img_content.ocr_text) if img_content.ocr_text else 0,
                                 'description_length': len(img_content.description),
                                 'created_at': datetime.now().isoformat(),
-                                'parser': 'docling+gemini_vision' if len(image_contents) == picture_count else 'pymupdf+gemini_vision',
+                            'parser': 'pymupdf+gemini_vision',
                                 'image_width': img_content.metadata.get('width'),
                                 'image_height': img_content.metadata.get('height'),
                             },
@@ -340,9 +343,6 @@ class DocumentLoader:
                         documents.append(img_doc)
                     
                     logger.info(f"Created {len(image_contents)} image documents from {path.name}")
-                    
-                except Exception as e:
-                    logger.warning(f"Image processing failed for {path.name}: {e}")
             
             return documents
             

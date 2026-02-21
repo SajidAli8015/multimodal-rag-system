@@ -167,7 +167,7 @@ class RAGInterface:
                     f"{self.backend_url}/documents/upload",
                     files=files,
                     params=params,
-                    timeout=120
+                    timeout=600  # 10 minutes for image processing
                 )
             
             progress(1.0, desc="Complete!")
@@ -511,8 +511,8 @@ def create_interface() -> gr.Blocks:
                             )
                             top_k = gr.Slider(
                                 minimum=1,
-                                maximum=10,
-                                value=5,
+                                maximum=20,
+                                value=10,
                                 step=1,
                                 label="Chunks to Retrieve",
                                 scale=1,
@@ -520,9 +520,9 @@ def create_interface() -> gr.Blocks:
                         
                         # Examples: [message, language, top_k]
                         example_questions = [
-                            ["What is artificial intelligence?", "Auto", 5],
-                            ["Explain machine learning in simple terms", "Auto", 5],
-                            ["ما هو الذكاء الاصطناعي؟", "Auto", 5],
+                            ["What is artificial intelligence?", "Auto", 10],
+                            ["Explain machine learning in simple terms", "Auto", 10],
+                            ["ما هو الذكاء الاصطناعي؟", "Auto", 10],
                             ["اشرح التعلم الآلي بطريقة بسيطة", "Auto", 5],
                         ]
                         

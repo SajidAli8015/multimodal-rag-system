@@ -4,6 +4,7 @@ import os
 import time
 import json
 import logging
+import asyncio
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
@@ -182,8 +183,14 @@ async def upload_document(
                         logger.warning(f"Failed to initialize image processor: {e}")
                         process_images = False
             
-            # Ingest document (returns tuple of chunks count and images count)
-            num_chunks, num_images = rag.ingest_document(tmp_path)
+            # Ingest document in a background task to avoid blocking
+            # Use run_in_executor to run the blocking operation
+            loop = asyncio.get_event_loop()
+            num_chunks, num_images = await loop.run_in_executor(
+                None, 
+                rag.ingest_document, 
+                tmp_path
+            )
             
             processing_time = time.time() - start_time
             
@@ -341,7 +348,7 @@ async def websocket_query(websocket: WebSocket):
         data = await websocket.receive_json()
         question = data.get("question")
         language = data.get("language", "en")
-        top_k = data.get("top_k", 5)
+        top_k = data.get("top_k", 10)
         session_id = data.get("session_id")
         
         if not question:
