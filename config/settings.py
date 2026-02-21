@@ -45,9 +45,16 @@ class Settings(BaseSettings):
     retrieval_mode: Literal["semantic", "hybrid"] = Field(
         default="hybrid",
         env="RETRIEVAL_MODE"
-)
+    )
     top_k_results: int = Field(default=5, env="TOP_K_RESULTS")
     similarity_threshold: float = Field(default=0.7, env="SIMILARITY_THRESHOLD")
+    
+    # Multimodal / Image Processing
+    process_images: bool = Field(
+        default=True,
+        env="PROCESS_IMAGES",
+        description="Enable Gemini Vision for image OCR and understanding"
+    )
 
     # Generation
     max_output_tokens: int = Field(default=1024, env="MAX_OUTPUT_TOKENS")

@@ -39,6 +39,7 @@ class DocumentUploadResponse(BaseModel):
     message: str = Field(..., description="Status message")
     doc_id: Optional[str] = Field(None, description="Document ID if successful")
     chunks_created: int = Field(default=0, description="Number of chunks created")
+    images_processed: int = Field(default=0, description="Number of images processed with OCR")
     processing_time: float = Field(..., description="Processing time in seconds")
 
 

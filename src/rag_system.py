@@ -32,7 +32,8 @@ class MultilingualRAG:
         embedding_model: str = None,
         use_hybrid_search: bool = True,
         api_key: str = None,
-        chunking_strategy: str = None
+        chunking_strategy: str = None,
+        process_images: bool = True
     ):
         """
         Initialize the RAG system.
@@ -43,13 +44,14 @@ class MultilingualRAG:
             use_hybrid_search: Whether to use hybrid retrieval
             api_key: Gemini API key
             chunking_strategy: Chunking strategy to use (fixed_size, structural, recursive, legal)
+            process_images: Whether to process images with Gemini Vision (default: True)
         """
         # Setup logging
         setup_logging(settings.log_level, settings.log_file)
         logger.info("Initializing Multilingual RAG System")
         
         # Initialize components
-        self.document_loader = DocumentLoader()
+        self.document_loader = DocumentLoader(process_images=process_images, gemini_api_key=api_key)
         self.text_normalizer = TextNormalizer()
         
         # Chunking strategy
@@ -99,7 +101,7 @@ class MultilingualRAG:
         
         logger.info("RAG system initialized successfully")
     
-    def ingest_document(self, file_path: str) -> int:
+    def ingest_document(self, file_path: str) -> tuple[int, int]:
         """
         Ingest a single document into the system.
         
@@ -107,7 +109,7 @@ class MultilingualRAG:
             file_path: Path to the document
             
         Returns:
-            Number of chunks created
+            Tuple of (number of chunks created, number of images processed)
         """
         logger.info(f"Ingesting document: {file_path}")
         
@@ -116,14 +118,19 @@ class MultilingualRAG:
         
         # Process and index
         total_chunks = 0
+        total_images = 0
         for doc in documents:
             chunks = self._process_document(doc)
             total_chunks += len(chunks)
+            
+            # Count image chunks
+            if doc.metadata.get('element_type') == 'image':
+                total_images += 1
         
         self.indexed_documents.append(file_path)
-        logger.info(f"Ingested {file_path}: {total_chunks} chunks created")
+        logger.info(f"Ingested {file_path}: {total_chunks} chunks created, {total_images} images processed")
         
-        return total_chunks
+        return total_chunks, total_images
     
     def ingest_directory(self, directory_path: str, recursive: bool = True) -> int:
         """

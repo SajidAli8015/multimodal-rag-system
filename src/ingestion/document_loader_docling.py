@@ -14,6 +14,10 @@ import hashlib
 # Docling for unified document parsing
 from docling.document_converter import DocumentConverter
 
+# Image processing
+from src.ingestion.image_processor import ImageProcessor, ImageContent
+from src.ingestion.pymupdf_extractor import extract_images_pymupdf, PYMUPDF_AVAILABLE
+
 logger = logging.getLogger(__name__)
 
 
@@ -35,13 +39,30 @@ class DocumentLoader:
     # All Docling supported formats
     SUPPORTED_FORMATS = {'.pdf', '.docx', '.doc', '.pptx', '.html', '.csv', '.xlsx', '.md', '.txt', '.asciidoc'}
     
-    def __init__(self):
-        """Initialize the document loader with Docling converter."""
+    def __init__(self, process_images: bool = True, gemini_api_key: Optional[str] = None):
+        """Initialize the document loader with Docling converter.
+        
+        Args:
+            process_images: Whether to process images with Gemini Vision
+            gemini_api_key: Google API key for Gemini Vision (optional)
+        """
         self.documents: List[Document] = []
+        self.process_images = process_images
         
         # Initialize Docling converter
         self.converter = DocumentConverter()
-        logger.info("DocumentLoader initialized with Docling")
+        
+        # Initialize image processor if enabled
+        self.image_processor = None
+        if process_images:
+            try:
+                self.image_processor = ImageProcessor(api_key=gemini_api_key)
+                logger.info("DocumentLoader initialized with Docling and ImageProcessor")
+            except Exception as e:
+                logger.warning(f"Failed to initialize ImageProcessor: {e}. Image processing disabled.")
+                self.process_images = False
+        else:
+            logger.info("DocumentLoader initialized with Docling (image processing disabled)")
         
     def load_file(self, file_path: str) -> List[Document]:
         """
@@ -238,7 +259,92 @@ class DocumentLoader:
             )
             
             logger.info(f"Extracted document from {path.name} ({len(markdown_content)} chars, {page_count} pages, {section_count} sections, {table_count} tables, {citation_count} citations, {figure_count} figures)")
-            return [doc]
+            
+            documents = [doc]
+            
+            # Process images if enabled - check both figure_count AND actual pictures
+            picture_count = len(result.document.pictures) if hasattr(result.document, 'pictures') else 0
+            if self.process_images and self.image_processor and picture_count > 0:
+                logger.info(f"Processing {picture_count} images from {path.name} using Docling...")
+                try:
+                    image_contents = self.image_processor.process_document_images(
+                        docling_result=result,
+                        source_file=path.name
+                    )
+                    
+                    # If Docling didn't extract any images, try PyMuPDF as fallback
+                    if len(image_contents) == 0 and PYMUPDF_AVAILABLE and path.suffix.lower() == '.pdf':
+                        logger.info(f"Docling extracted 0 images, trying PyMuPDF fallback for {path.name}...")
+                        pymupdf_images = extract_images_pymupdf(str(path))
+                        
+                        if pymupdf_images:
+                            logger.info(f"PyMuPDF found {len(pymupdf_images)} extractable images")
+                            
+                            # Process each PyMuPDF image
+                            for image_bytes, page_num, image_id, metadata in pymupdf_images:
+                                try:
+                                    img_content = self.image_processor.process_image(
+                                        image_data=image_bytes,
+                                        source_file=path.name,
+                                        page_number=page_num,
+                                        caption=None
+                                    )
+                                    image_contents.append(img_content)
+                                except Exception as e:
+                                    logger.warning(f"Failed to process PyMuPDF image {image_id}: {e}")
+                                    continue
+                            
+                            logger.info(f"Successfully processed {len(image_contents)} images with PyMuPDF fallback")
+                    
+                    # Create document chunks for each processed image
+                    for img_content in image_contents:
+                        # Combine OCR text and description
+                        combined_content = f"[IMAGE: {img_content.image_type.upper()}]\n\n"
+                        
+                        if img_content.caption:
+                            combined_content += f"Caption: {img_content.caption}\n\n"
+                        
+                        if img_content.ocr_text:
+                            combined_content += f"Text extracted from image:\n{img_content.ocr_text}\n\n"
+                        
+                        combined_content += f"Visual description:\n{img_content.description}"
+                        
+                        # Create image document
+                        img_doc_id = hashlib.sha256(combined_content.encode()).hexdigest()[:16]
+                        
+                        img_doc = Document(
+                            content=combined_content,
+                            metadata={
+                                'file_name': path.name,
+                                'original_filename': path.name,
+                                'file_path': str(path),
+                                'file_type': 'image',
+                                'image_id': img_content.image_id,
+                                'image_type': img_content.image_type,
+                                'page_number': img_content.page_number,
+                                'caption': img_content.caption,
+                                'has_ocr_text': bool(img_content.ocr_text),
+                                'ocr_text_length': len(img_content.ocr_text) if img_content.ocr_text else 0,
+                                'description_length': len(img_content.description),
+                                'created_at': datetime.now().isoformat(),
+                                'parser': 'docling+gemini_vision' if len(image_contents) == picture_count else 'pymupdf+gemini_vision',
+                                'image_width': img_content.metadata.get('width'),
+                                'image_height': img_content.metadata.get('height'),
+                            },
+                            doc_id=img_doc_id,
+                            source=str(path),
+                            page_number=img_content.page_number,
+                            element_type='image'
+                        )
+                        
+                        documents.append(img_doc)
+                    
+                    logger.info(f"Created {len(image_contents)} image documents from {path.name}")
+                    
+                except Exception as e:
+                    logger.warning(f"Image processing failed for {path.name}: {e}")
+            
+            return documents
             
         except Exception as e:
             logger.error(f"Docling parsing failed for {path.name}: {e}")

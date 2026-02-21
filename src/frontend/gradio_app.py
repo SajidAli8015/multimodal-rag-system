@@ -124,6 +124,7 @@ class RAGInterface:
         self,
         file,
         chunking_strategy: str,
+        process_images: bool = True,
         progress=gr.Progress()
     ) -> str:
         """
@@ -132,6 +133,7 @@ class RAGInterface:
         Args:
             file: Uploaded file object
             chunking_strategy: Strategy to use for chunking
+            process_images: Enable Gemini Vision for image OCR and understanding
             progress: Gradio progress tracker
             
         Returns:
@@ -157,7 +159,10 @@ class RAGInterface:
             # Upload to backend API
             with open(file_path, 'rb') as f:
                 files = {'file': (file_name, f)}
-                params = {'chunking_strategy': chunking_strategy}
+                params = {
+                    'chunking_strategy': chunking_strategy,
+                    'process_images': process_images
+                }
                 response = requests.post(
                     f"{self.backend_url}/documents/upload",
                     files=files,
@@ -171,7 +176,16 @@ class RAGInterface:
                 data = response.json()
                 if data.get('success'):
                     num_chunks = data.get('chunks_created', 0)
-                    return f"✅ Successfully ingested '{file_name}'\n📄 Created {num_chunks} chunks\n🔧 Strategy: {chunking_strategy}"
+                    images_processed = data.get('images_processed', 0)
+                    
+                    message = f"✅ Successfully ingested '{file_name}'\n📄 Created {num_chunks} chunks\n🔧 Strategy: {chunking_strategy}"
+                    
+                    if process_images and images_processed > 0:
+                        message += f"\n🖼️ Processed {images_processed} images with OCR"
+                    elif process_images:
+                        message += "\n📝 No images found in document"
+                    
+                    return message
                 else:
                     return f"⚠️ {data.get('message', 'Upload failed')}"
             else:
@@ -700,6 +714,11 @@ def create_interface() -> gr.Blocks:
                             label="Chunking Strategy",
                             info="Structural: Best for most documents | Legal: For contracts/agreements | Recursive: Adaptive | Fixed: Simple splitting",
                         )
+                        process_images_checkbox = gr.Checkbox(
+                            value=True,
+                            label="🖼️ Process Images (OCR & Understanding)",
+                            info="Enable Gemini Vision to extract and understand images, charts, and diagrams",
+                        )
                         upload_btn = gr.Button("📤 Upload & Ingest", variant="primary", size="lg")
                         
                     with gr.Column():
@@ -711,7 +730,7 @@ def create_interface() -> gr.Blocks:
                 
                 upload_btn.click(
                     fn=interface.upload_document,
-                    inputs=[file_upload, chunking_strategy],
+                    inputs=[file_upload, chunking_strategy, process_images_checkbox],
                     outputs=upload_output,
                 )
             

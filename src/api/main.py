@@ -58,7 +58,10 @@ def get_rag_system() -> MultilingualRAG:
     """Get or initialize the RAG system."""
     global rag_system
     if rag_system is None:
-        rag_system = MultilingualRAG()
+        rag_system = MultilingualRAG(
+            api_key=settings.gemini_api_key,
+            process_images=settings.process_images
+        )
     return rag_system
 
 
@@ -117,9 +120,15 @@ async def health_check():
 async def upload_document(
     file: UploadFile = File(...),
     chunking_strategy: str = "structural",
+    process_images: bool = True,
 ):
     """
     Upload and ingest a document into the RAG system.
+    
+    Args:
+        file: Document file to upload
+        chunking_strategy: Chunking strategy (structural, legal, recursive, fixed_size)
+        process_images: Enable Gemini Vision for image OCR and understanding (default: True)
     
     Supported formats: PDF, DOCX, DOC, PPTX, HTML, CSV, XLSX, MD, TXT
     """
@@ -147,10 +156,10 @@ async def upload_document(
             tmp_file.write(content)
         
         try:
-            # Get RAG system with specified chunking strategy
+            # Get RAG system with specified chunking strategy and image processing
             rag = get_rag_system()
             
-            # Update chunking strategy if needed
+            # Update chunking strategy if different from current
             if rag.chunking_strategy != chunking_strategy:
                 from src.preprocessing.chunking_strategies import ChunkerFactory, ChunkingStrategy
                 rag.chunking_strategy = chunking_strategy
@@ -160,8 +169,21 @@ async def upload_document(
                     chunk_overlap=settings.chunk_overlap
                 )
             
-            # Ingest document (returns number of chunks)
-            num_chunks = rag.ingest_document(tmp_path)
+            # Update image processing setting if different from current
+            if rag.document_loader.process_images != process_images:
+                rag.document_loader.process_images = process_images
+                if process_images and not rag.document_loader.image_processor:
+                    # Re-initialize image processor if needed
+                    try:
+                        from src.ingestion.image_processor import ImageProcessor
+                        rag.document_loader.image_processor = ImageProcessor()
+                        logger.info("Image processor initialized for this request")
+                    except Exception as e:
+                        logger.warning(f"Failed to initialize image processor: {e}")
+                        process_images = False
+            
+            # Ingest document (returns tuple of chunks count and images count)
+            num_chunks, num_images = rag.ingest_document(tmp_path)
             
             processing_time = time.time() - start_time
             
@@ -171,6 +193,7 @@ async def upload_document(
                     message=f"Document '{file.filename}' ingested successfully",
                     doc_id=None,  # Single document, no array
                     chunks_created=num_chunks,
+                    images_processed=num_images,
                     processing_time=processing_time,
                 )
             else:
