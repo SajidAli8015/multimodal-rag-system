@@ -7,6 +7,7 @@ pydantic-settings==2.12.0
 # Document Processing
 # Using Docling for unified document parsing (supports PDF, DOCX, PPTX, HTML, images, tables)
 docling==2.72.0  # Unified document parser with structure preservation
+pymupdf>=1.23.0  # For direct PDF image extraction (fallback when Docling fails)
 reportlab==4.4.9  # For PDF generation (testing)
 # Legacy parsers (kept as fallback)
 unstructured==0.11.6

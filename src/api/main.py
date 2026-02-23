@@ -641,6 +641,8 @@ async def list_documents():
                 continue
                 
             doc_id = metadata.get("doc_id")
+            strategy = metadata.get("chunking_strategy", "unknown")
+            
             if doc_id and doc_id not in doc_map:
                 doc_map[doc_id] = {
                     "doc_id": doc_id,
@@ -648,10 +650,13 @@ async def list_documents():
                     "file_type": Path(metadata.get("source", "")).suffix or "unknown",
                     "upload_date": metadata.get("upload_date", "Unknown"),
                     "chunk_count": 1,
-                    "chunking_strategy": metadata.get("chunking_strategy", "unknown"),
+                    "chunking_strategy": strategy,
                 }
             elif doc_id:
                 doc_map[doc_id]["chunk_count"] += 1
+                # Prefer actual chunking strategy over special chunks (overview, image, metadata)
+                if strategy not in ["overview", "metadata", "image"] and doc_map[doc_id]["chunking_strategy"] in ["overview", "metadata", "image"]:
+                    doc_map[doc_id]["chunking_strategy"] = strategy
         
         documents = [DocumentInfo(**doc_info) for doc_info in doc_map.values()]
         

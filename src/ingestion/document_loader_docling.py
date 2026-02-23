@@ -262,6 +262,9 @@ class DocumentLoader:
             
             documents = [doc]
             
+            # Store parent doc_id for images to share
+            parent_doc_id = doc_id
+            
             # Process images if enabled - use PyMuPDF directly for PDFs
             image_contents = []
             if self.process_images and self.image_processor:
@@ -312,8 +315,9 @@ class DocumentLoader:
                         
                         combined_content += f"Visual description:\n{img_content.description}"
                         
-                        # Create image document
-                        img_doc_id = hashlib.sha256(combined_content.encode()).hexdigest()[:16]
+                        # Use parent doc_id so images are part of the same document
+                        # Generate unique chunk_id for this specific image chunk
+                        chunk_id = hashlib.sha256(combined_content.encode()).hexdigest()[:16]
                         
                         img_doc = Document(
                             content=combined_content,
@@ -330,11 +334,12 @@ class DocumentLoader:
                                 'ocr_text_length': len(img_content.ocr_text) if img_content.ocr_text else 0,
                                 'description_length': len(img_content.description),
                                 'created_at': datetime.now().isoformat(),
-                            'parser': 'pymupdf+gemini_vision',
+                                'parser': 'pymupdf+gemini_vision',
                                 'image_width': img_content.metadata.get('width'),
                                 'image_height': img_content.metadata.get('height'),
+                                'chunk_id': chunk_id,  # Unique ID for this chunk
                             },
-                            doc_id=img_doc_id,
+                            doc_id=parent_doc_id,  # Share parent document's ID
                             source=str(path),
                             page_number=img_content.page_number,
                             element_type='image'

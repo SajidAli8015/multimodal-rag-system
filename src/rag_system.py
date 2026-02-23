@@ -116,16 +116,28 @@ class MultilingualRAG:
         # Load document
         documents = self.document_loader.load_file(file_path)
         
-        # Process and index
-        total_chunks = 0
-        total_images = 0
+        # Separate main document from image documents
+        main_doc = None
+        image_docs = []
+        
         for doc in documents:
-            chunks = self._process_document(doc)
+            if doc.element_type == 'image':
+                image_docs.append(doc)
+            else:
+                main_doc = doc
+        
+        # Process main document (with chunking, overview, etc.)
+        total_chunks = 0
+        if main_doc:
+            chunks = self._process_document(main_doc)
             total_chunks += len(chunks)
-            
-            # Count image chunks
-            if doc.metadata.get('element_type') == 'image':
-                total_images += 1
+        
+        # Add image documents directly as single chunks (no further chunking needed)
+        total_images = 0
+        if image_docs:
+            total_images = len(image_docs)
+            image_chunks = self._process_image_documents(image_docs)
+            total_chunks += len(image_chunks)
         
         self.indexed_documents.append(file_path)
         logger.info(f"Ingested {file_path}: {total_chunks} chunks created, {total_images} images processed")
@@ -242,6 +254,56 @@ class MultilingualRAG:
 
         
         return chunks
+    
+    def _process_image_documents(self, image_docs: List[Document]) -> List[TextChunk]:
+        """
+        Process image documents by adding them directly as chunks (no further chunking needed).
+        Images are already processed by Gemini Vision and contain OCR text + descriptions.
+        
+        Args:
+            image_docs: List of image Document objects
+            
+        Returns:
+            List of TextChunks created from images
+        """
+        from src.preprocessing import TextChunk
+        
+        if not image_docs:
+            return []
+        
+        image_chunks = []
+        for idx, img_doc in enumerate(image_docs):
+            # Create a single chunk from the image document
+            chunk = TextChunk(
+                text=img_doc.content,
+                chunk_id=f"{img_doc.doc_id}_img_{idx}",
+                doc_id=img_doc.doc_id,
+                metadata={
+                    **img_doc.metadata,
+                    "chunk_index": idx,
+                    "chunking_strategy": "image",  # Mark as image chunk
+                    "source": img_doc.source,
+                    "language": img_doc.language,
+                    "element_type": "image"
+                },
+                start_char=0,
+                end_char=len(img_doc.content)
+            )
+            image_chunks.append(chunk)
+        
+        # Generate embeddings for image chunks
+        chunk_texts = [chunk.text for chunk in image_chunks]
+        embeddings = self.embedding_generator.encode_documents(
+            chunk_texts,
+            show_progress=False
+        )
+        
+        # Add to vector store
+        self.vector_store.add_chunks(image_chunks, embeddings)
+        
+        logger.info(f"Indexed {len(image_chunks)} image chunks for {image_docs[0].doc_id}")
+        
+        return image_chunks
     
     def _create_metadata_chunk(self, document: Document, chunks: List[TextChunk]) -> TextChunk:
         """
