@@ -152,7 +152,9 @@ print(response["citations"])
 | Component | Technology | Purpose |
 |-----------|-----------|---------|
 | **Document Parser** | Docling 2.72.0 | Unified PDF/DOCX/PPTX/HTML/CSV/XLSX/MD parsing |
-| **Image Extraction** | PyMuPDF (fitz) | Direct PDF image extraction (fallback when Docling fails) |
+| **Image Extraction (PDF)** | PyMuPDF (fitz) | Direct PDF binary image extraction |
+| **Image Extraction (DOCX)** | python-docx | DOCX relationship-based extraction |
+| **Image Extraction (PPTX)** | python-pptx | PPTX shape-based extraction |
 | **Image Understanding** | Google Gemini 2.0 Flash | OCR, classification, visual descriptions |
 | **Chunking** | 4 Strategies | Fixed-size, Structural, Recursive, Legal |
 | **Embeddings** | intfloat/multilingual-e5-large | 1024-dim multilingual embeddings (93 languages) |
@@ -264,10 +266,14 @@ The system now includes advanced image understanding capabilities powered by Goo
 ### Features
 
 **Image Extraction:**
-- 🔄 **Dual Pipeline**: Docling (primary) → PyMuPDF (fallback)
-- 📄 **PDF Support**: Extracts embedded images from PDF documents
-- 📍 **Context Preservation**: Captures surrounding text for better understanding
-- 🎯 **Page Tracking**: Maintains page numbers for accurate citations
+- 🔄 **Multi-Format Support**: 
+  - **PDFs**: PyMuPDF (direct binary extraction)
+  - **DOCX**: python-docx (relationship-based extraction)
+  - **PPTX**: python-pptx (shape-based extraction)
+- 📄 **Supported Formats**: PDF, DOCX, PPTX, PPT, DOC
+- 📍 **Context Preservation**: Captures surrounding text (pages for PDF, slides for PPTX)
+- 🎯 **Location Tracking**: Page numbers (PDF) or slide numbers (PPTX)
+- ⚡ **Reliable Extraction**: Bypasses Docling's broken image API
 
 **Image Analysis:**
 - 🤖 **OCR Text Extraction**: Reads all visible text from images
@@ -309,8 +315,8 @@ Set `PROCESS_IMAGES=false` in `.env` to skip image processing.
 
 - **API Quota**: Gemini free tier allows ~20 images/day
 - **Processing Time**: ~5-10 seconds per image
-- **PDF Only**: Currently extracts images from PDFs (other formats coming soon)
 - **Quality**: Works best with clear, high-resolution images
+- **Format Support**: PDF, DOCX/PPTX
 
 ### Example Output
 

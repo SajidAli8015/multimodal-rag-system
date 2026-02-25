@@ -18,7 +18,8 @@ opencv-python==4.8.1.78
 matplotlib==3.7.4
 pikepdf==10.3.0
 python-magic==0.4.27  # For file type detection (macOS)
-python-docx==1.2.0  # Note: Upgraded by Docling
+python-docx==1.2.0  # For DOCX image extraction
+python-pptx==0.6.23  # For PPTX image extraction
 pypdf==3.17.4
 pandas==2.1.4
 openpyxl==3.1.5  # Note: Upgraded by Docling

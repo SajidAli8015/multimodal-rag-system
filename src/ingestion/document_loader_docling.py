@@ -17,6 +17,7 @@ from docling.document_converter import DocumentConverter
 # Image processing
 from src.ingestion.image_processor import ImageProcessor, ImageContent
 from src.ingestion.pymupdf_extractor import extract_images_pymupdf, PYMUPDF_AVAILABLE
+from src.ingestion.office_extractor import extract_images_office, PYTHON_DOCX_AVAILABLE, PYTHON_PPTX_AVAILABLE
 
 logger = logging.getLogger(__name__)
 
@@ -265,10 +266,12 @@ class DocumentLoader:
             # Store parent doc_id for images to share
             parent_doc_id = doc_id
             
-            # Process images if enabled - use PyMuPDF directly for PDFs
+            # Process images if enabled
+            # Note: Docling's image extraction consistently fails (returns None) for most documents
+            # We use specialized extractors instead: PyMuPDF for PDFs, python-docx/pptx for Office
             image_contents = []
             if self.process_images and self.image_processor:
-                # For PDFs, use PyMuPDF directly (Docling consistently fails)
+                # For PDFs, use PyMuPDF
                 if PYMUPDF_AVAILABLE and path.suffix.lower() == '.pdf':
                     logger.info(f"Extracting images from {path.name} using PyMuPDF...")
                     try:
@@ -300,6 +303,47 @@ class DocumentLoader:
                             logger.info(f"No images found in {path.name}")
                     except Exception as e:
                         logger.warning(f"PyMuPDF image extraction failed: {e}")
+                
+                # For Office documents (DOCX, PPTX), use python-docx/pptx
+                elif path.suffix.lower() in ['.docx', '.doc', '.pptx', '.ppt']:
+                    extractor_available = (
+                        (path.suffix.lower() in ['.docx', '.doc'] and PYTHON_DOCX_AVAILABLE) or
+                        (path.suffix.lower() in ['.pptx', '.ppt'] and PYTHON_PPTX_AVAILABLE)
+                    )
+                    
+                    if extractor_available:
+                        logger.info(f"Extracting images from {path.name} using Office extractors...")
+                        try:
+                            office_images = extract_images_office(str(path))
+                            
+                            if office_images:
+                                logger.info(f"Office extractor found {len(office_images)} extractable images")
+                                
+                                # Process each Office image
+                                for image_bytes, page_num, image_id, metadata in office_images:
+                                    try:
+                                        # Extract context from metadata (slide text for PPTX)
+                                        context_text = metadata.get('slide_text', '')
+                                        
+                                        img_content = self.image_processor.process_image(
+                                            image_data=image_bytes,
+                                            source_file=path.name,
+                                            page_number=page_num,
+                                            caption=None,
+                                            page_context=context_text
+                                        )
+                                        image_contents.append(img_content)
+                                    except Exception as e:
+                                        logger.warning(f"Failed to process Office image {image_id}: {e}")
+                                        continue
+                                
+                                logger.info(f"Successfully processed {len(image_contents)} images from Office document")
+                            else:
+                                logger.info(f"No images found in {path.name}")
+                        except Exception as e:
+                            logger.warning(f"Office image extraction failed: {e}")
+                    else:
+                        logger.warning(f"Office extractor not available for {path.suffix}. Install python-docx and/or python-pptx")
                 
                 # Create document chunks for each processed image
                 if image_contents:
