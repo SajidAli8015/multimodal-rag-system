@@ -155,7 +155,7 @@ print(response["citations"])
 | **Image Extraction (PDF)** | PyMuPDF (fitz) | Direct PDF binary image extraction |
 | **Image Extraction (DOCX)** | python-docx | DOCX relationship-based extraction |
 | **Image Extraction (PPTX)** | python-pptx | PPTX shape-based extraction |
-| **Image Understanding** | Google Gemini 2.0 Flash | OCR, classification, visual descriptions |
+| **Image Understanding** | Google Gemini 2.5 Flash | OCR, classification, visual descriptions |
 | **Chunking** | 4 Strategies | Fixed-size, Structural, Recursive, Legal |
 | **Embeddings** | intfloat/multilingual-e5-large | 1024-dim multilingual embeddings (93 languages) |
 | **Vector Store** | ChromaDB 0.4.22 | Persistent vector storage with metadata filtering |
