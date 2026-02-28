@@ -442,16 +442,18 @@ def create_interface() -> gr.Blocks:
     interface = RAGInterface()
     
     with gr.Blocks(
-        title="Multilingual RAG System",
+        title="Multilingual & Multimodal RAG System",
     ) as demo:
         gr.Markdown(
             """
-            # 🤖 Multilingual RAG Assistant
-            
-            Ask questions about your documents in **English** or **Arabic** (العربية)
+            # 🤖 Multilingual & Multimodal RAG Assistant
+    
+            Ask questions about your documents (text **and images**) in **English** or **Arabic** (العربية)
             
             ### Features:
             - 📄 Support for PDF, DOCX, PPTX, HTML, CSV, Excel, Markdown
+            - 🖼️ Multimodal RAG: understands **text + images** (charts, diagrams, screenshots)
+            - 🔍 OCR & Vision: extracts text from **scanned pages** and embedded visuals
             - 🌍 Multilingual: English + Arabic
             - 🔧 Multiple chunking strategies (structural, legal, recursive, fixed)
             - 📚 Automatic citation of sources
@@ -777,6 +779,7 @@ def create_interface() -> gr.Blocks:
             ### 🔧 System Info
             - Embedding Model: `intfloat/multilingual-e5-large`
             - LLM: `Google Gemini 2.5 Flash`
+            - Vision/OCR: `Gemini Vision` (image OCR + understanding)
             - Vector Store: `ChromaDB`
             - 💾 **Persistent Sessions**: Chat history saved across restarts
             """
